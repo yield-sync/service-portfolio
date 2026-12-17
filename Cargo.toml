@@ -1,0 +1,14 @@
+[package]
+name = "service-portfolio"
+version = "0.1.0"
+edition = "2021"
+description = "Owns the portfolio and position tables"
+
+[dependencies]
+axum = "0.7"
+dotenvy = "0.15"
+sqlx = { version = "0.7", default-features = false, features = ["macros", "mysql", "runtime-tokio", "tls-rustls"] }
+tokio = { version = "1.0", features = ["full"] }
+
+[profile.release]
+strip = true
