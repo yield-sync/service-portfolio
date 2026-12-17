@@ -43,7 +43,7 @@ async fn prepare_database(db: &MySqlPool) -> Result<(), Box<dyn std::error::Erro
 
 	sqlx::query(
 		r#"
-			CREATE TABLE IF NOT EXISTS portfolio_service_schema_migration (
+			CREATE TABLE IF NOT EXISTS service_portfolio_schema_migration (
 				name VARCHAR(255) NOT NULL PRIMARY KEY,
 				applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 			)
@@ -52,7 +52,7 @@ async fn prepare_database(db: &MySqlPool) -> Result<(), Box<dyn std::error::Erro
 		db
 	).await?;
 
-	let applied: Vec<(String,)> = sqlx::query_as("SELECT name FROM portfolio_service_schema_migration").fetch_all(
+	let applied: Vec<(String,)> = sqlx::query_as("SELECT name FROM service_portfolio_schema_migration").fetch_all(
 		db
 	).await?;
 
@@ -71,7 +71,7 @@ async fn prepare_database(db: &MySqlPool) -> Result<(), Box<dyn std::error::Erro
 			sqlx::raw_sql(statement).execute(db).await.map_err(|e| format!("Migration {} failed: {}", name, e))?;
 		}
 
-		sqlx::query("INSERT INTO portfolio_service_schema_migration (name) VALUES (?)").bind(name).execute(db).await?;
+		sqlx::query("INSERT INTO service_portfolio_schema_migration (name) VALUES (?)").bind(name).execute(db).await?;
 	}
 
 	for statement in schema::RECREATED
@@ -106,7 +106,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 		Err(_) => TcpListener::bind(format!("0.0.0.0:{}", port)).await?,
 	};
 
-	println!("portfolio-service listening on port {}", port);
+	println!("service-portfolio listening on port {}", port);
 
 	axum::serve(listener, Router::new().route("/health", get(|| async { "ok" }))).await?;
 
@@ -139,11 +139,11 @@ mod tests
 	*/
 	async fn create_test_portfolio(db: &MySqlPool) -> (u64, u64, u64)
 	{
-		sqlx::query("DELETE FROM user WHERE email = 'portfolio-service-test@example.com'").execute(db).await.unwrap();
+		sqlx::query("DELETE FROM user WHERE email = 'service-portfolio-test@example.com'").execute(db).await.unwrap();
 		sqlx::query("DELETE FROM asset WHERE name LIKE 'Portfolio Service Test Corp%'").execute(db).await.unwrap();
 
 		let user_id: u64 = sqlx::query(
-			"INSERT INTO user (email, password) VALUES ('portfolio-service-test@example.com', 'x')"
+			"INSERT INTO user (email, password) VALUES ('service-portfolio-test@example.com', 'x')"
 		).execute(
 			db
 		).await.unwrap().last_insert_id();
@@ -177,7 +177,7 @@ mod tests
 
 	async fn delete_test_portfolio(db: &MySqlPool)
 	{
-		sqlx::query("DELETE FROM user WHERE email = 'portfolio-service-test@example.com'").execute(db).await.unwrap();
+		sqlx::query("DELETE FROM user WHERE email = 'service-portfolio-test@example.com'").execute(db).await.unwrap();
 		sqlx::query("DELETE FROM asset WHERE name LIKE 'Portfolio Service Test Corp%'").execute(db).await.unwrap();
 	}
 
@@ -190,7 +190,7 @@ mod tests
 		prepare_database(&db).await.unwrap();
 
 		let (count,): (i64,) = sqlx::query_as(
-			"SELECT COUNT(*) FROM portfolio_service_schema_migration WHERE name = '0001_initial_tables'"
+			"SELECT COUNT(*) FROM service_portfolio_schema_migration WHERE name = '0001_initial_tables'"
 		).fetch_one(
 			&db
 		).await.unwrap();

@@ -1,11 +1,11 @@
 # What this service owns
 
-portfolio-service owns the `portfolio`, `portfolio_allocation_sector` and `position` tables in the shared
+service-portfolio owns the `portfolio`, `portfolio_allocation_sector` and `position` tables in the shared
 yield_sync_v1 database, the `before_insert_position` / `before_update_position` triggers and the `v_position_detail`
 view. No other service creates or alters them.
 
 - Change these tables and triggers only by adding a new numbered migration in `src/schema.rs`; never edit one that has
-  been deployed. Migrations are recorded in `portfolio_service_schema_migration`.
+  been deployed. Migrations are recorded in `service_portfolio_schema_migration`.
 - Views (`RECREATED` in `src/schema.rs`) are dropped and created again on every start; edit them in place.
 - Always write the table name as `` `position` `` (with backticks): `POSITION` is also a SQL function, and MariaDB
   rejects the bare name in some statements.

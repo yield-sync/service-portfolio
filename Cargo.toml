@@ -1,5 +1,5 @@
 [package]
-name = "portfolio-service"
+name = "service-portfolio"
 version = "0.1.0"
 edition = "2021"
 description = "Owns the portfolio and position tables"

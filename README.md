@@ -1,4 +1,4 @@
-# portfolio-service
+# service-portfolio
 
 Owns the portfolio tables in the shared `yield_sync_v1` database:
 
@@ -15,17 +15,17 @@ server will forward to it after checking the user's login.
 Its tables and view point at tables other services own, so deploy it after them:
 
 1. server (`user`)
-2. asset-service (`asset`, `sector`)
-3. security service (`security`, `security_exchange_ticker`)
-4. cryptocurrency-service (`cryptocurrency`)
-5. portfolio-service
+2. service-asset (`asset`, `sector`)
+3. service-security (`security`, `security_exchange_ticker`)
+4. service-cryptocurrency (`cryptocurrency`)
+5. service-portfolio
 
 If any of those tables are missing, it exits with an error that lists them.
 
 ## What it does on start
 
 1. Checks the tables above exist.
-2. Runs its migrations (`src/schema.rs`) that haven't run yet, recorded in `portfolio_service_schema_migration`.
+2. Runs its migrations (`src/schema.rs`) that haven't run yet, recorded in `service_portfolio_schema_migration`.
    Every statement in `0001_initial_tables` is `IF NOT EXISTS`, so on a database that already has these tables it
    changes nothing.
 3. Drops and recreates `v_position_detail`.
