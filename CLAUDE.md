@@ -4,9 +4,12 @@ service-portfolio owns the `portfolio`, `portfolio_allocation_sector` and `posit
 yield_sync_v1 database, the `before_insert_position` / `before_update_position` triggers and the `v_position_detail`
 view. No other service creates or alters them.
 
-- Change these tables and triggers only by adding a new numbered migration in `src/schema.rs`; never edit one that has
-  been deployed. Migrations are recorded in `service_portfolio_schema_migration`.
-- Views (`RECREATED` in `src/schema.rs`) are dropped and created again on every start; edit them in place.
+- Database setup lives in `src/database_schema/`: `mod.rs` has `prepare()` (run on start) and its DB tests,
+  `migration.rs` the numbered migrations, `view.rs` the views.
+- Change these tables and triggers only by adding a new numbered migration in `src/database_schema/migration.rs`;
+  never edit one that has been deployed. Migrations are recorded in `service_portfolio_schema_migration`.
+- Views (`RECREATED` in `src/database_schema/view.rs`) are dropped and created again on every start; edit them in
+  place.
 - Always write the table name as `` `position` `` (with backticks): `POSITION` is also a SQL function, and MariaDB
   rejects the bare name in some statements.
 - The portfolio routes (`src/route.rs`) only trust `X-User-Id` after the service key check in `src/auth.rs`. Keep
