@@ -3,9 +3,9 @@
 
 mod auth;
 mod database;
+mod database_schema;
 mod error;
 mod route;
-mod schema;
 mod util;
 
 use std::env;
@@ -69,7 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 		options
 	).await?;
 
-	schema::prepare(&db).await?;
+	database_schema::prepare(&db).await?;
 
 	// [::] so Railway's private network (IPv6) can reach it; 0.0.0.0 on machines without IPv6
 	let listener: TcpListener = match TcpListener::bind(format!("[::]:{}", port)).await

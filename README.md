@@ -40,11 +40,13 @@ If any of those tables are missing, it exits with an error that lists them.
 
 ## What it does on start
 
+`database_schema::prepare` (`src/database_schema/mod.rs`):
+
 1. Checks the tables above exist.
-2. Runs its migrations (`src/schema.rs`) that haven't run yet, recorded in `service_portfolio_schema_migration`.
-   Every statement in `0001_initial_tables` is `IF NOT EXISTS`, so on a database that already has these tables it
-   changes nothing.
-3. Drops and recreates `v_position_detail`.
+2. Runs its migrations (`src/database_schema/migration.rs`) that haven't run yet, recorded in
+   `service_portfolio_schema_migration`. Every statement in `0001_initial_tables` is `IF NOT EXISTS`, so on a database
+   that already has these tables it changes nothing.
+3. Drops and recreates `v_position_detail` (`src/database_schema/view.rs`).
 
 ## API
 
