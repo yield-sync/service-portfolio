@@ -6,6 +6,7 @@ mod database;
 mod database_schema;
 mod error;
 mod route;
+mod service_asset;
 mod util;
 
 use std::env;
@@ -20,6 +21,8 @@ use sqlx::mysql::{ MySqlConnectOptions, MySqlPoolOptions };
 use sqlx::MySqlPool;
 use tokio::net::TcpListener;
 
+use crate::service_asset::ServiceAsset;
+
 
 /**
 * Shared by every request handler. Every field is cheap to clone.
@@ -30,6 +33,7 @@ pub struct AppState
 	pub db: MySqlPool,
 	/// server sends this as `Authorization: Bearer <key>`
 	pub service_key: Arc<str>,
+	pub service_asset: ServiceAsset,
 }
 
 /**
@@ -56,6 +60,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 		return Err("APP__SERVICE_KEY environment variable not set".into());
 	}
 
+	let service_asset_url: String = env::var("APP__SERVICE_ASSET__URL").map_err(
+		|_| "APP__SERVICE_ASSET__URL environment variable not set"
+	)?;
+
+	let service_asset_key: String = env::var("APP__SERVICE_ASSET__KEY").map_err(
+		|_| "APP__SERVICE_ASSET__KEY environment variable not set"
+	)?;
+
+	let service_asset: ServiceAsset = ServiceAsset::new(&service_asset_url, service_asset_key.trim())?;
+
 	let port: String = env::var("PORT").unwrap_or_else(|_| "8080".to_string());
 
 	// Session time zone UTC: DATETIME values are read as UTC, like server
@@ -80,7 +94,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 
 	println!("service-portfolio listening on port {}", port);
 
-	axum::serve(listener, app(AppState { db, service_key: Arc::from(service_key) })).await?;
+	let state: AppState = AppState { db, service_key: Arc::from(service_key), service_asset };
+
+	axum::serve(listener, app(state)).await?;
 
 	Ok(())
 }
@@ -105,6 +121,7 @@ mod tests
 		{
 			db: MySqlPool::connect_lazy("mysql://nobody@127.0.0.1:1/none").unwrap(),
 			service_key: Arc::from("test-service-key"),
+			service_asset: ServiceAsset::new("http://127.0.0.1:1", "unused").unwrap(),
 		};
 
 		let mut request = axum::http::Request::builder().uri("/portfolio");
@@ -146,6 +163,7 @@ mod tests
 		{
 			db: MySqlPool::connect_lazy("mysql://nobody@127.0.0.1:1/none").unwrap(),
 			service_key: Arc::from("test-service-key"),
+			service_asset: ServiceAsset::new("http://127.0.0.1:1", "unused").unwrap(),
 		};
 
 		let request = axum::http::Request::builder().uri("/health").body(axum::body::Body::empty()).unwrap();

@@ -9,7 +9,6 @@ use serde::{ Deserialize, Deserializer, Serialize };
 use serde_json::{ json, Value };
 
 use crate::auth::ServiceUser;
-use crate::database::table_asset;
 use crate::database::table_portfolio::{ self, PortfolioRow, MAX_PORTFOLIOS_PER_USER };
 use crate::database::table_position::{ self, PositionDetail, MAX_POSITIONS_PER_PORTFOLIO };
 use crate::database::table_sector;
@@ -288,12 +287,12 @@ async fn create_position(
 
 	let asset_id: Option<i32> = match (body.asset_id, body.cik.as_deref(), body.coingecko_id.as_deref())
 	{
-		(Some(asset_id), None, None) => table_asset::exists(&state.db, asset_id).await?.then_some(asset_id),
+		(Some(asset_id), None, None) => state.service_asset.asset_id(&format!("/asset/{}", asset_id)).await?,
 		(None, Some(cik), None) =>
 		{
 			let cik: String = normalize_cik(cik).ok_or_else(|| ApiError::bad_request("Invalid cik"))?;
 
-			table_asset::asset_id_by_cik(&state.db, &cik).await?
+			state.service_asset.asset_id(&format!("/asset/security/{}", cik)).await?
 		}
 		(None, None, Some(coingecko_id)) =>
 		{
@@ -301,7 +300,7 @@ async fn create_position(
 				|| ApiError::bad_request("Invalid coingecko_id")
 			)?;
 
-			table_asset::asset_id_by_coingecko_id(&state.db, &coingecko_id).await?
+			state.service_asset.asset_id(&format!("/asset/cryptocurrency/{}", coingecko_id)).await?
 		}
 		_ => return Err(ApiError::bad_request("Provide exactly one of asset_id, cik, or coingecko_id")),
 	};
