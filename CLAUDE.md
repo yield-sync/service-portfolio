@@ -1,21 +1,22 @@
 # What this service owns
 
 service-portfolio owns the `portfolio`, `portfolio_allocation_sector` and `position` tables in the shared
-yield_sync_v1 database, the `before_insert_position` / `before_update_position` triggers and the `v_position_detail`
-view. No other service creates or alters them.
+yield_sync_v1 database and the `before_insert_position` / `before_update_position` triggers. No other service creates
+or alters them.
 
 - Database setup lives in `src/database_schema/`: `mod.rs` has `prepare()` (run on start) and its DB tests,
   `migration.rs` the numbered migrations, `view.rs` the views.
 - Change these tables and triggers only by adding a new numbered migration in `src/database_schema/migration.rs`;
   never edit one that has been deployed. Migrations are recorded in `service_portfolio_schema_migration`.
 - Views (`RECREATED` in `src/database_schema/view.rs`) are dropped and created again on every start; edit them in
-  place.
+  place. There are none now: it only drops the retired `v_position_detail`.
+- A portfolio's asset names, sectors, tickers, prices and symbols come from service-asset, service-security and
+  service-cryptocurrency (`src/service_*.rs`), one batch call each. Never read their tables to fill them in.
 - Always write the table name as `` `position` `` (with backticks): `POSITION` is also a SQL function, and MariaDB
   rejects the bare name in some statements.
 - The portfolio routes (`src/route.rs`) only trust `X-User-Id` after the service key check in `src/auth.rs`. Keep
   every route except `/health` behind `ServiceUser`.
-- These tables point at tables other services own (`user`, `asset`, `sector`, `security`, `security_exchange_ticker`,
-  `cryptocurrency`). Never change those from here.
+- These tables point at tables other services own (`user`, `asset`, `sector`). Never change those from here.
 
 # Yield Sync services
 
@@ -28,7 +29,7 @@ tables. It may read another service's tables, but never changes them: it asks th
 | service-asset | `asset`, `sector`, `industry` |
 | service-security | `security`, `security_profile`, `security_exchange_ticker`, `security_estimated_earnings_and_revenue`, `filing`, the `filing_*` tables, `sec_filing_info`, `sec_submission_file_hash`, the `v_asset_security` / `v_security_*` / `v_stock` views |
 | service-cryptocurrency | `cryptocurrency`, `cryptocurrency_platform`, `query_cryptocurrency`, `v_asset_cryptocurrency`, the `create_cryptocurrency` procedure |
-| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `position`, its triggers, `v_position_detail` |
+| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `position`, its triggers |
 | service-candle | `asset_candle`, the `v_candle_*` views |
 
 ## How the services talk
@@ -45,7 +46,12 @@ tables. It may read another service's tables, but never changes them: it asks th
 - server → service-portfolio: server checks the user's login, then forwards every `/api/portfolio/...` request to
   service-portfolio `/portfolio/...` unchanged, with `Authorization: Bearer <key>` (service-portfolio's
   `APP__SERVICE_KEY`) and `X-User-Id`.
-- service-cryptocurrency owns its tables only for now; its logic still lives in server.
+- service-portfolio → service-asset `POST /asset/batch`, then service-security `POST /security/batch` (CIKs) and
+  service-cryptocurrency `POST /cryptocurrency/batch` (CoinGecko ids) at the same time, to show a portfolio. One call
+  each, never one per position. It never reads the `asset`, `security` or `cryptocurrency` tables.
+- Calls to service-security and service-cryptocurrency send `Authorization: Bearer <key>`, matching that service's
+  `APP__SERVICE_KEY`.
+- service-cryptocurrency's other logic (CoinGecko lookups, `/api/cryptocurrency`) still lives in server.
 
 ## Tables and migrations
 

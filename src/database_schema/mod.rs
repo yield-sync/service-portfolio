@@ -4,13 +4,10 @@ mod view;
 use sqlx::MySqlPool;
 
 
-/// Tables other services own that this service's tables and views point at
-const REQUIRED_TABLES: [&str; 6] = [
+/// Tables other services own that this service's tables point at
+const REQUIRED_TABLES: [&str; 3] = [
 	"asset",
-	"cryptocurrency",
 	"sector",
-	"security",
-	"security_exchange_ticker",
 	"user",
 ];
 
@@ -167,6 +164,29 @@ mod tests
 
 	#[tokio::test]
 	#[ignore]
+	async fn prepare_drops_the_old_position_view()
+	{
+		let db: MySqlPool = test_db().await;
+
+		sqlx::query("CREATE OR REPLACE VIEW v_position_detail AS SELECT 1 AS id").execute(&db).await.unwrap();
+
+		prepare(&db).await.unwrap();
+
+		let (count,): (i64,) = sqlx::query_as(
+			r#"
+				SELECT COUNT(*)
+				FROM information_schema.views
+				WHERE table_schema = DATABASE() AND table_name = 'v_position_detail'
+			"#
+		).fetch_one(
+			&db
+		).await.unwrap();
+
+		assert_eq!(count, 0);
+	}
+
+	#[tokio::test]
+	#[ignore]
 	async fn position_allocation_over_100_is_rejected()
 	{
 		let db: MySqlPool = test_db().await;
@@ -212,8 +232,8 @@ mod tests
 
 		assert!(update_over.is_err(), "update taking the portfolio past 100% must be rejected");
 
-		let (count, name): (i64, String) = sqlx::query_as(
-			"SELECT COUNT(*), MIN(name) FROM v_position_detail WHERE portfolio_id = ?"
+		let (count, total): (i64, rust_decimal::Decimal) = sqlx::query_as(
+			"SELECT COUNT(*), SUM(percent_allocation) FROM `position` WHERE portfolio_id = ?"
 		).bind(
 			portfolio_id
 		).fetch_one(
@@ -221,7 +241,7 @@ mod tests
 		).await.unwrap();
 
 		assert_eq!(count, 2);
-		assert_eq!(name, "Portfolio Service Test Corp A");
+		assert_eq!(total, rust_decimal::Decimal::ONE_HUNDRED);
 
 		delete_test_portfolio(&db).await;
 	}

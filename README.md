@@ -5,7 +5,6 @@ Owns the portfolio tables in the shared `yield_sync_v1` database:
 - `portfolio`, `portfolio_allocation_sector`, `position`
 - the `before_insert_position` / `before_update_position` triggers (a portfolio's positions can't add up to more than
   100%)
-- the `v_position_detail` view
 
 It also handles every portfolio route. Clients never call it directly: server checks the user's login, then forwards
 `/api/portfolio/...` here unchanged, with the service key and the user's id.
@@ -21,19 +20,36 @@ tables, listed here. It can read the others, but never changes them.
 | service-asset | `asset`, `sector`, `industry` |
 | service-security | `security`, `security_profile`, `security_exchange_ticker`, `security_estimated_earnings_and_revenue`, `filing`, the `filing_*` tables, `sec_filing_info`, `sec_submission_file_hash`, and the `v_asset_security`, `v_security_*` and `v_stock` views |
 | service-cryptocurrency | `cryptocurrency`, `cryptocurrency_platform`, `query_cryptocurrency`, the `v_asset_cryptocurrency` view and the `create_cryptocurrency` procedure |
-| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `position`, its triggers and the `v_position_detail` view |
+| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `position` and its triggers |
 | service-candle | `asset_candle` and the `v_candle_*` views |
 
 The code that actually creates each service's tables is its migrations file.
 
+## How it shows a portfolio
+
+`GET /portfolio/:id` reads the positions from its own `position` table, then fills in each one's details from the
+services that own them:
+
+1. service-asset `POST /asset/batch` with every position's asset id: name, type, sector, industry, and the CIK or
+   CoinGecko id.
+2. At the same time:
+   - service-security `POST /security/batch` with the CIKs: main ticker, exchange and price.
+   - service-cryptocurrency `POST /cryptocurrency/batch` with the CoinGecko ids: symbol.
+3. It puts the answers together. `symbol` is the ticker for a security and the symbol for a cryptocurrency.
+
+That's one call to each service however many positions there are, and none for a list that's empty (a portfolio
+with no cryptocurrency never asks service-cryptocurrency). It never reads those services' tables. If any of them is
+down or refuses the key, the read answers 503.
+
 ## Deploy order
 
-Its tables and view point at tables other services own, so deploy it after them:
+Its tables point at tables other services own, and it asks the others when a portfolio is read, so deploy it after
+them:
 
 1. server (`user`)
-2. service-asset (`asset`, `sector`)
-3. service-security (`security`, `security_exchange_ticker`)
-4. service-cryptocurrency (`cryptocurrency`)
+2. service-asset (`asset`, `sector`, `POST /asset/batch`)
+3. service-security (`POST /security/batch`)
+4. service-cryptocurrency (`POST /cryptocurrency/batch`)
 5. service-portfolio
 
 If any of those tables are missing, it exits with an error that lists them.
@@ -46,7 +62,7 @@ If any of those tables are missing, it exits with an error that lists them.
 2. Runs its migrations (`src/database_schema/migration.rs`) that haven't run yet, recorded in
    `service_portfolio_schema_migration`. Every statement in `0001_initial_tables` is `IF NOT EXISTS`, so on a database
    that already has these tables it changes nothing.
-3. Drops and recreates `v_position_detail` (`src/database_schema/view.rs`).
+3. Drops `v_position_detail` if an older version left it (`src/database_schema/view.rs`).
 
 ## API
 
@@ -65,7 +81,7 @@ Every other route needs both headers, which server sends:
 |---|---|---|---|
 | GET | `/portfolio` | | the user's portfolios |
 | POST | `/portfolio` | `{ name }` | 201, the portfolio (max 5 per user) |
-| GET | `/portfolio/:id` | | portfolio, positions, total allocation and sector totals |
+| GET | `/portfolio/:id` | | portfolio, positions, total allocation and sector totals (see How it shows a portfolio) |
 | PUT | `/portfolio/:id` | `{ name }` | the portfolio |
 | DELETE | `/portfolio/:id` | | 204 |
 | POST | `/portfolio/:id/position` | `{ asset_id \| cik \| coingecko_id, percent_allocation, balance, sector_override? }` | 201 `{ id, asset_id }` (max 150) |
@@ -88,6 +104,10 @@ See `.env.example`.
 | `APP__DATABASE__URL` | yes | e.g. `mysql://user:password@host:3306/yield_sync_v1` |
 | `APP__SERVICE_ASSET__URL` | yes | service-asset, e.g. `http://service-asset.railway.internal:8080` |
 | `APP__SERVICE_ASSET__KEY` | yes | service-asset's `APP__SERVICE_KEY` |
+| `APP__SERVICE_SECURITY__URL` | yes | service-security, e.g. `http://service-security.railway.internal:8080` |
+| `APP__SERVICE_SECURITY__KEY` | yes | service-security's `APP__SERVICE_KEY` |
+| `APP__SERVICE_CRYPTOCURRENCY__URL` | yes | service-cryptocurrency, e.g. `http://service-cryptocurrency.railway.internal:8080` |
+| `APP__SERVICE_CRYPTOCURRENCY__KEY` | yes | service-cryptocurrency's `APP__SERVICE_KEY` |
 | `APP__SERVICE_KEY` | yes | Shared secret. server's `APP__SERVICE_PORTFOLIO__KEY` must be the same value |
 | `PORT` | no | Defaults to `8080` |
 
@@ -97,11 +117,15 @@ See `.env.example`.
 cargo test
 ```
 
-runs the service key checks, which need no database. The database tests are ignored by default. Point `APP__DATABASE__URL` at a scratch database where the other services
-have already set up their tables, then run:
+runs the service key checks, which need no database. The database tests are ignored by default. Point
+`APP__DATABASE__URL` at a scratch database where the other services have already set up their tables, then run:
 
 ```sh
 cargo test -- --include-ignored --test-threads=1
 ```
 
-server's `tests/integration/smoke_test.py` covers every portfolio route end to end, through server.
+The portfolio read tests answer for service-asset, service-security and service-cryptocurrency with stand-ins, so
+those services don't need to be running.
+
+server's `tests/integration/smoke_test.py` covers every portfolio route end to end, through server. It now also needs
+service-asset, service-security and service-cryptocurrency running, with this service pointed at them.

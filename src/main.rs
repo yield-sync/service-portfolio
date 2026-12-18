@@ -7,6 +7,8 @@ mod database_schema;
 mod error;
 mod route;
 mod service_asset;
+mod service_cryptocurrency;
+mod service_security;
 mod util;
 
 use std::env;
@@ -22,6 +24,8 @@ use sqlx::MySqlPool;
 use tokio::net::TcpListener;
 
 use crate::service_asset::ServiceAsset;
+use crate::service_cryptocurrency::ServiceCryptocurrency;
+use crate::service_security::ServiceSecurity;
 
 
 /**
@@ -34,6 +38,8 @@ pub struct AppState
 	/// server sends this as `Authorization: Bearer <key>`
 	pub service_key: Arc<str>,
 	pub service_asset: ServiceAsset,
+	pub service_security: ServiceSecurity,
+	pub service_cryptocurrency: ServiceCryptocurrency,
 }
 
 /**
@@ -70,6 +76,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 
 	let service_asset: ServiceAsset = ServiceAsset::new(&service_asset_url, service_asset_key.trim())?;
 
+	let service_security_url: String = env::var("APP__SERVICE_SECURITY__URL").map_err(
+		|_| "APP__SERVICE_SECURITY__URL environment variable not set"
+	)?;
+
+	let service_security_key: String = env::var("APP__SERVICE_SECURITY__KEY").map_err(
+		|_| "APP__SERVICE_SECURITY__KEY environment variable not set"
+	)?;
+
+	let service_security: ServiceSecurity = ServiceSecurity::new(&service_security_url, service_security_key.trim())?;
+
+	let service_cryptocurrency_url: String = env::var("APP__SERVICE_CRYPTOCURRENCY__URL").map_err(
+		|_| "APP__SERVICE_CRYPTOCURRENCY__URL environment variable not set"
+	)?;
+
+	let service_cryptocurrency_key: String = env::var("APP__SERVICE_CRYPTOCURRENCY__KEY").map_err(
+		|_| "APP__SERVICE_CRYPTOCURRENCY__KEY environment variable not set"
+	)?;
+
+	let service_cryptocurrency: ServiceCryptocurrency = ServiceCryptocurrency::new(
+		&service_cryptocurrency_url,
+		service_cryptocurrency_key.trim(),
+	)?;
+
 	let port: String = env::var("PORT").unwrap_or_else(|_| "8080".to_string());
 
 	// Session time zone UTC: DATETIME values are read as UTC, like server
@@ -94,7 +123,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 
 	println!("service-portfolio listening on port {}", port);
 
-	let state: AppState = AppState { db, service_key: Arc::from(service_key), service_asset };
+	let state: AppState = AppState
+	{
+		db,
+		service_key: Arc::from(service_key),
+		service_asset,
+		service_security,
+		service_cryptocurrency,
+	};
 
 	axum::serve(listener, app(state)).await?;
 
@@ -122,6 +158,8 @@ mod tests
 			db: MySqlPool::connect_lazy("mysql://nobody@127.0.0.1:1/none").unwrap(),
 			service_key: Arc::from("test-service-key"),
 			service_asset: ServiceAsset::new("http://127.0.0.1:1", "unused").unwrap(),
+			service_security: ServiceSecurity::new("http://127.0.0.1:1", "unused").unwrap(),
+			service_cryptocurrency: ServiceCryptocurrency::new("http://127.0.0.1:1", "unused").unwrap(),
 		};
 
 		let mut request = axum::http::Request::builder().uri("/portfolio");
@@ -164,6 +202,8 @@ mod tests
 			db: MySqlPool::connect_lazy("mysql://nobody@127.0.0.1:1/none").unwrap(),
 			service_key: Arc::from("test-service-key"),
 			service_asset: ServiceAsset::new("http://127.0.0.1:1", "unused").unwrap(),
+			service_security: ServiceSecurity::new("http://127.0.0.1:1", "unused").unwrap(),
+			service_cryptocurrency: ServiceCryptocurrency::new("http://127.0.0.1:1", "unused").unwrap(),
 		};
 
 		let request = axum::http::Request::builder().uri("/health").body(axum::body::Body::empty()).unwrap();
