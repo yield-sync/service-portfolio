@@ -9,6 +9,8 @@ view. No other service creates or alters them.
 - Views (`RECREATED` in `src/schema.rs`) are dropped and created again on every start; edit them in place.
 - Always write the table name as `` `position` `` (with backticks): `POSITION` is also a SQL function, and MariaDB
   rejects the bare name in some statements.
+- The portfolio routes (`src/route.rs`) only trust `X-User-Id` after the service key check in `src/auth.rs`. Keep
+  every route except `/health` behind `ServiceUser`.
 - These tables point at tables other services own (`user`, `asset`, `sector`, `security`, `security_exchange_ticker`,
   `cryptocurrency`). Never change those from here.
 
@@ -34,7 +36,10 @@ tables. It may read another service's tables, but never changes them: it asks th
 - `asset` holds the CIK (`security_cik`) and CoinGecko id (`cryptocurrency_coingecko_id`), so other services identify
   an asset by those, not by storing `asset_id` themselves.
 - Calls to service-asset send `Authorization: Bearer <key>`, matching service-asset's `APP__SERVICE_KEY`.
-- service-portfolio and service-cryptocurrency own their tables only for now; their logic still lives in server.
+- server → service-portfolio: server checks the user's login, then forwards every `/api/portfolio/...` request to
+  service-portfolio `/portfolio/...` unchanged, with `Authorization: Bearer <key>` (service-portfolio's
+  `APP__SERVICE_KEY`) and `X-User-Id`.
+- service-cryptocurrency owns its tables only for now; its logic still lives in server.
 
 ## Tables and migrations
 
