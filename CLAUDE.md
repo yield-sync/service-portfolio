@@ -39,6 +39,9 @@ tables. It may read another service's tables, but never changes them: it asks th
 - `asset` holds the CIK (`security_cik`) and CoinGecko id (`cryptocurrency_coingecko_id`), so other services identify
   an asset by those, not by storing `asset_id` themselves.
 - Calls to service-asset send `Authorization: Bearer <key>`, matching service-asset's `APP__SERVICE_KEY`.
+- service-portfolio → service-asset `GET /asset/:id`, `/asset/security/:cik`, `/asset/cryptocurrency/:coingecko_id`
+  (`src/service_asset.rs`) to find a new position's asset id. It never reads `asset`, `security` or
+  `cryptocurrency` to look one up.
 - server → service-portfolio: server checks the user's login, then forwards every `/api/portfolio/...` request to
   service-portfolio `/portfolio/...` unchanged, with `Authorization: Bearer <key>` (service-portfolio's
   `APP__SERVICE_KEY`) and `X-User-Id`.

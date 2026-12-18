@@ -75,7 +75,9 @@ Every other route needs both headers, which server sends:
 | PUT | `/portfolio/:id/sector-allocation/:sector` | `{ percent_allocation }` | creates or updates the target; targets can't total more than 100 |
 | DELETE | `/portfolio/:id/sector-allocation/:sector` | | 204 |
 
-Another user's portfolio answers 404, so its id isn't revealed. Errors are `{ "error": "<message>" }`.
+Adding a position asks service-asset for the asset id (`GET /asset/:id`, `/asset/security/:cik` or
+`/asset/cryptocurrency/:coingecko_id`); if service-asset is down it answers 503. Another user's portfolio answers 404,
+so its id isn't revealed. Errors are `{ "error": "<message>" }`.
 
 ## Configuration
 
@@ -84,6 +86,8 @@ See `.env.example`.
 | Variable | Required | |
 |---|---|---|
 | `APP__DATABASE__URL` | yes | e.g. `mysql://user:password@host:3306/yield_sync_v1` |
+| `APP__SERVICE_ASSET__URL` | yes | service-asset, e.g. `http://service-asset.railway.internal:8080` |
+| `APP__SERVICE_ASSET__KEY` | yes | service-asset's `APP__SERVICE_KEY` |
 | `APP__SERVICE_KEY` | yes | Shared secret. server's `APP__SERVICE_PORTFOLIO__KEY` must be the same value |
 | `PORT` | no | Defaults to `8080` |
 
