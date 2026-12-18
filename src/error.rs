@@ -19,6 +19,8 @@ pub enum ApiError
 	Forbidden(String),
 	NotFound(String),
 	Conflict(String),
+	/// Another service this one depends on (service-asset) is down or refused us
+	ServiceUnavailable(String),
 	Internal(String),
 }
 
@@ -66,6 +68,7 @@ impl IntoResponse for ApiError
 			ApiError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
 			ApiError::NotFound(m) => (StatusCode::NOT_FOUND, m),
 			ApiError::Conflict(m) => (StatusCode::CONFLICT, m),
+			ApiError::ServiceUnavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
 			ApiError::Internal(m) =>
 			{
 				eprintln!("Internal error: {}", m);
