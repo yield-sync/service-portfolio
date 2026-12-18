@@ -7,8 +7,8 @@ Owns the portfolio tables in the shared `yield_sync_v1` database:
   100%)
 - the `v_position_detail` view
 
-For now it only creates and migrates these. The portfolio logic and routes still live in server and move here later;
-server will forward to it after checking the user's login.
+It also handles every portfolio route. Clients never call it directly: server checks the user's login, then forwards
+`/api/portfolio/...` here unchanged, with the service key and the user's id.
 
 ## Who owns which tables
 
@@ -50,7 +50,30 @@ If any of those tables are missing, it exits with an error that lists them.
 
 ### `GET /health`
 
-Returns `ok`.
+Returns `ok`. Needs no key.
+
+### Portfolio routes
+
+Every other route needs both headers, which server sends:
+
+- `Authorization: Bearer <APP__SERVICE_KEY>` (wrong or missing: 401)
+- `X-User-Id: <user id>`, the user server logged in (missing: 400)
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/portfolio` | | the user's portfolios |
+| POST | `/portfolio` | `{ name }` | 201, the portfolio (max 5 per user) |
+| GET | `/portfolio/:id` | | portfolio, positions, total allocation and sector totals |
+| PUT | `/portfolio/:id` | `{ name }` | the portfolio |
+| DELETE | `/portfolio/:id` | | 204 |
+| POST | `/portfolio/:id/position` | `{ asset_id \| cik \| coingecko_id, percent_allocation, balance, sector_override? }` | 201 `{ id, asset_id }` (max 150) |
+| PUT | `/portfolio/:id/position/:position_id` | any of `{ percent_allocation, balance, sector_override }` | 200. `sector_override: null` clears it |
+| DELETE | `/portfolio/:id/position/:position_id` | | 204 |
+| GET | `/portfolio/:id/sector-allocation` | | `[{ sector, percent_allocation }]` |
+| PUT | `/portfolio/:id/sector-allocation/:sector` | `{ percent_allocation }` | creates or updates the target; targets can't total more than 100 |
+| DELETE | `/portfolio/:id/sector-allocation/:sector` | | 204 |
+
+Another user's portfolio answers 404, so its id isn't revealed. Errors are `{ "error": "<message>" }`.
 
 ## Configuration
 
@@ -59,13 +82,20 @@ See `.env.example`.
 | Variable | Required | |
 |---|---|---|
 | `APP__DATABASE__URL` | yes | e.g. `mysql://user:password@host:3306/yield_sync_v1` |
+| `APP__SERVICE_KEY` | yes | Shared secret. server's `APP__SERVICE_PORTFOLIO__KEY` must be the same value |
 | `PORT` | no | Defaults to `8080` |
 
 ## Tests
 
-The database tests are ignored by default. Point `APP__DATABASE__URL` at a scratch database where the other services
+```sh
+cargo test
+```
+
+runs the service key checks, which need no database. The database tests are ignored by default. Point `APP__DATABASE__URL` at a scratch database where the other services
 have already set up their tables, then run:
 
 ```sh
 cargo test -- --include-ignored --test-threads=1
 ```
+
+server's `tests/integration/smoke_test.py` covers every portfolio route end to end, through server.

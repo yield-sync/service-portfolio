@@ -1,12 +1,22 @@
+// Tabs inside /** */ comments are the house style
+#![allow(clippy::tabs_in_doc_comments)]
+
+mod auth;
+mod database;
+mod error;
+mod route;
 mod schema;
+mod util;
 
 use std::env;
+use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::routing::get;
 use axum::Router;
 use dotenvy::dotenv;
-use sqlx::mysql::MySqlPoolOptions;
+use sqlx::mysql::{ MySqlConnectOptions, MySqlPoolOptions };
 use sqlx::MySqlPool;
 use tokio::net::TcpListener;
 
@@ -20,6 +30,27 @@ const REQUIRED_TABLES: [&str; 6] = [
 	"security_exchange_ticker",
 	"user",
 ];
+
+
+/**
+* Shared by every request handler. Every field is cheap to clone.
+*/
+#[derive(Clone)]
+pub struct AppState
+{
+	pub db: MySqlPool,
+	/// server sends this as `Authorization: Bearer <key>`
+	pub service_key: Arc<str>,
+}
+
+
+/**
+* `/health` is open; every portfolio route needs the service key (see auth.rs)
+*/
+fn app(state: AppState) -> Router
+{
+	Router::new().route("/health", get(|| async { "ok" })).merge(route::router()).with_state(state)
+}
 
 /**
 * Creates this service's tables and triggers (migrations run once each), then recreates its views.
@@ -91,10 +122,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 		|_| "APP__DATABASE__URL environment variable not set"
 	)?;
 
+	let service_key: String = env::var("APP__SERVICE_KEY").map(|key| key.trim().to_string()).unwrap_or_default();
+
+	if service_key.is_empty()
+	{
+		return Err("APP__SERVICE_KEY environment variable not set".into());
+	}
+
 	let port: String = env::var("PORT").unwrap_or_else(|_| "8080".to_string());
 
-	let db: MySqlPool = MySqlPoolOptions::new().max_connections(5).acquire_timeout(Duration::from_secs(10)).connect(
-		&database_url
+	// Session time zone UTC: DATETIME values are read as UTC, like server
+	let options: MySqlConnectOptions = MySqlConnectOptions::from_str(&database_url)?.timezone(
+		Some("+00:00".to_string())
+	);
+
+	let db: MySqlPool = MySqlPoolOptions::new().max_connections(5).acquire_timeout(
+		Duration::from_secs(10)
+	).connect_with(
+		options
 	).await?;
 
 	prepare_database(&db).await?;
@@ -108,7 +153,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 
 	println!("service-portfolio listening on port {}", port);
 
-	axum::serve(listener, Router::new().route("/health", get(|| async { "ok" }))).await?;
+	axum::serve(listener, app(AppState { db, service_key: Arc::from(service_key) })).await?;
 
 	Ok(())
 }
@@ -179,6 +224,65 @@ mod tests
 	{
 		sqlx::query("DELETE FROM user WHERE email = 'service-portfolio-test@example.com'").execute(db).await.unwrap();
 		sqlx::query("DELETE FROM asset WHERE name LIKE 'Portfolio Service Test Corp%'").execute(db).await.unwrap();
+	}
+
+	/**
+	* Sends a request to the app without touching the database: the service key check runs first
+	*/
+	async fn send(authorization: Option<&str>, user_id: Option<&str>) -> axum::http::StatusCode
+	{
+		use tower::ServiceExt;
+
+		let state: AppState = AppState
+		{
+			db: MySqlPool::connect_lazy("mysql://nobody@127.0.0.1:1/none").unwrap(),
+			service_key: Arc::from("test-service-key"),
+		};
+
+		let mut request = axum::http::Request::builder().uri("/portfolio");
+
+		if let Some(authorization) = authorization
+		{
+			request = request.header("authorization", authorization);
+		}
+
+		if let Some(user_id) = user_id
+		{
+			request = request.header("x-user-id", user_id);
+		}
+
+		app(state).oneshot(request.body(axum::body::Body::empty()).unwrap()).await.unwrap().status()
+	}
+
+	#[tokio::test]
+	async fn portfolio_routes_need_the_service_key()
+	{
+		assert_eq!(send(None, Some("1")).await, axum::http::StatusCode::UNAUTHORIZED);
+		assert_eq!(send(Some("Bearer wrong-key"), Some("1")).await, axum::http::StatusCode::UNAUTHORIZED);
+		assert_eq!(send(Some("Bearer test-service-ke"), Some("1")).await, axum::http::StatusCode::UNAUTHORIZED);
+	}
+
+	#[tokio::test]
+	async fn portfolio_routes_need_a_user_id()
+	{
+		assert_eq!(send(Some("Bearer test-service-key"), None).await, axum::http::StatusCode::BAD_REQUEST);
+		assert_eq!(send(Some("Bearer test-service-key"), Some("abc")).await, axum::http::StatusCode::BAD_REQUEST);
+	}
+
+	#[tokio::test]
+	async fn health_is_open()
+	{
+		use tower::ServiceExt;
+
+		let state: AppState = AppState
+		{
+			db: MySqlPool::connect_lazy("mysql://nobody@127.0.0.1:1/none").unwrap(),
+			service_key: Arc::from("test-service-key"),
+		};
+
+		let request = axum::http::Request::builder().uri("/health").body(axum::body::Body::empty()).unwrap();
+
+		assert_eq!(app(state).oneshot(request).await.unwrap().status(), axum::http::StatusCode::OK);
 	}
 
 	#[tokio::test]
