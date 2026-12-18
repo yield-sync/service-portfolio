@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::error::{ ApiError, ApiResult };
 
@@ -11,6 +12,26 @@ use crate::error::{ ApiError, ApiResult };
 struct AssetResponse
 {
 	asset_id: i32,
+}
+
+/**
+* One asset from service-asset's `POST /asset/batch`
+*/
+#[derive(Debug, Deserialize)]
+pub struct AssetDetail
+{
+	pub asset_id: i32,
+	#[serde(rename = "type")]
+	pub asset_type: String,
+	pub name: String,
+	pub sector: String,
+	pub industry: String,
+
+	/// Securities only
+	pub cik: Option<String>,
+
+	/// Cryptocurrencies only
+	pub coingecko_id: Option<String>,
 }
 
 
@@ -70,6 +91,43 @@ impl ServiceAsset
 				Err(ApiError::ServiceUnavailable("Asset service is unavailable".to_string()))
 			}
 		}
+	}
+
+	/**
+	* @param asset_ids {&[i32]} At most 500 (a portfolio holds at most 150 positions)
+	* @returns every asset service-asset has for these ids. Asks nothing when the list is empty.
+	*/
+	pub async fn assets(&self, asset_ids: &[i32]) -> ApiResult<Vec<AssetDetail>>
+	{
+		if asset_ids.is_empty()
+		{
+			return Ok(Vec::new());
+		}
+
+		let response = self.http.post(format!("{}/asset/batch", self.url)).bearer_auth(&*self.key).json(
+			&json!({ "asset_ids": asset_ids })
+		).send().await.map_err(
+			|error|
+			{
+				eprintln!("service-asset request failed: {}", error);
+
+				ApiError::ServiceUnavailable("Asset service is unavailable".to_string())
+			}
+		)?;
+
+		if response.status() != StatusCode::OK
+		{
+			eprintln!(
+				"service-asset answered {} for /asset/batch (check APP__SERVICE_ASSET__KEY on a 401)",
+				response.status(),
+			);
+
+			return Err(ApiError::ServiceUnavailable("Asset service is unavailable".to_string()));
+		}
+
+		response.json().await.map_err(
+			|error| ApiError::Internal(format!("service-asset sent an unreadable response: {}", error))
+		)
 	}
 }
 

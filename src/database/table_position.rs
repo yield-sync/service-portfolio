@@ -1,6 +1,5 @@
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
-use serde::Serialize;
 use sqlx::{ FromRow, MySqlPool };
 
 
@@ -8,45 +7,22 @@ pub const MAX_POSITIONS_PER_PORTFOLIO: i64 = 150;
 
 
 /**
-* A position joined with its asset, and with the security or cryptocurrency it is
+* A position as this service stores it. Its asset's name, sector, ticker and so on come from the other services.
 */
-#[derive(Debug, FromRow, Serialize)]
-pub struct PositionDetail
+#[derive(Debug, FromRow)]
+pub struct PositionRow
 {
 	pub id: i32,
 	pub asset_id: i32,
 	pub balance: Decimal,
 	pub percent_allocation: Decimal,
 	pub sector_override: Option<String>,
-	#[serde(serialize_with = "crate::util::time::ser_utc_option")]
 	pub created: Option<NaiveDateTime>,
-
-	#[serde(rename = "type")]
-	pub asset_type: String,
-	pub name: String,
-	pub sector: String,
-	pub industry: String,
-	/// sector_override if set, otherwise the asset's sector
-	pub effective_sector: String,
-
-	/// Security only
-	pub cik: Option<String>,
-	pub price: Option<Decimal>,
-	pub exchange: Option<String>,
-
-	/// Cryptocurrency only
-	pub coingecko_id: Option<String>,
-
-	/// Primary ticker for securities (first alphabetically), symbol for cryptocurrencies
-	pub symbol: Option<String>,
 }
 
-/**
-* @dev Reads this service's v_position_detail view, which works on MySQL and MariaDB
-*/
-pub async fn select_detail_by_portfolio(db: &MySqlPool, portfolio_id: i32) -> Result<Vec<PositionDetail>, sqlx::Error>
+pub async fn select_by_portfolio(db: &MySqlPool, portfolio_id: i32) -> Result<Vec<PositionRow>, sqlx::Error>
 {
-	sqlx::query_as::<_, PositionDetail>(
+	sqlx::query_as::<_, PositionRow>(
 		r#"
 			SELECT
 				id,
@@ -54,18 +30,8 @@ pub async fn select_detail_by_portfolio(db: &MySqlPool, portfolio_id: i32) -> Re
 				balance,
 				percent_allocation,
 				sector_override,
-				created,
-				asset_type,
-				name,
-				sector,
-				industry,
-				effective_sector,
-				cik,
-				price,
-				exchange,
-				coingecko_id,
-				symbol
-			FROM v_position_detail
+				created
+			FROM `position`
 			WHERE portfolio_id = ?
 			ORDER BY percent_allocation DESC, id
 		"#

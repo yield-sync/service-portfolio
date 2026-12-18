@@ -1,19 +1,23 @@
-use std::collections::BTreeMap;
+use std::collections::{ BTreeMap, HashMap };
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{ get, post, put };
 use axum::{ Json, Router };
+use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 use serde::{ Deserialize, Deserializer, Serialize };
 use serde_json::{ json, Value };
 
 use crate::auth::ServiceUser;
 use crate::database::table_portfolio::{ self, PortfolioRow, MAX_PORTFOLIOS_PER_USER };
-use crate::database::table_position::{ self, PositionDetail, MAX_POSITIONS_PER_PORTFOLIO };
+use crate::database::table_position::{ self, PositionRow, MAX_POSITIONS_PER_PORTFOLIO };
 use crate::database::table_sector;
 use crate::database::table_sector_allocation::{ self, SectorAllocationRow };
 use crate::error::{ ApiError, ApiResult, JsonBody, PathParam };
+use crate::service_asset::AssetDetail;
+use crate::service_cryptocurrency::CryptocurrencyDetail;
+use crate::service_security::SecurityDetail;
 use crate::util::cik::normalize_cik;
 use crate::util::sanitize_coingecko_id;
 use crate::AppState;
@@ -71,6 +75,41 @@ impl SectorSummary
 	{
 		SectorSummary { sector: sector.to_string(), actual_percent: Decimal::ZERO, target_percent: None }
 	}
+}
+
+/**
+* A position with its asset (from service-asset) and its security (service-security) or cryptocurrency
+* (service-cryptocurrency)
+*/
+#[derive(Serialize)]
+struct PositionDetail
+{
+	id: i32,
+	asset_id: i32,
+	balance: Decimal,
+	percent_allocation: Decimal,
+	sector_override: Option<String>,
+	#[serde(serialize_with = "crate::util::time::ser_utc_option")]
+	created: Option<NaiveDateTime>,
+
+	#[serde(rename = "type")]
+	asset_type: String,
+	name: String,
+	sector: String,
+	industry: String,
+	/// sector_override if set, otherwise the asset's sector
+	effective_sector: String,
+
+	/// Security only
+	cik: Option<String>,
+	price: Option<Decimal>,
+	exchange: Option<String>,
+
+	/// Cryptocurrency only
+	coingecko_id: Option<String>,
+
+	/// Main ticker for securities, symbol for cryptocurrencies
+	symbol: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -193,7 +232,12 @@ async fn create(
 	Ok((StatusCode::CREATED, Json(owned(&state, user_id, id).await?)))
 }
 
-/// GET /portfolio/:id
+/**
+* GET /portfolio/:id
+*
+* Positions come from this service's table. Their names and sectors come from service-asset, then their tickers and
+* prices from service-security and symbols from service-cryptocurrency, both asked at the same time.
+*/
 async fn read(
 	State(state): State<AppState>,
 	ServiceUser(user_id): ServiceUser,
@@ -202,9 +246,77 @@ async fn read(
 {
 	let portfolio: PortfolioRow = owned(&state, user_id, id).await?;
 
-	let positions: Vec<PositionDetail> = table_position::select_detail_by_portfolio(&state.db, id).await?;
+	let rows: Vec<PositionRow> = table_position::select_by_portfolio(&state.db, id).await?;
 
 	let targets: Vec<SectorAllocationRow> = table_sector_allocation::select_by_portfolio(&state.db, id).await?;
+
+	let asset_ids: Vec<i32> = rows.iter().map(|row| row.asset_id).collect();
+
+	let assets: Vec<AssetDetail> = state.service_asset.assets(&asset_ids).await?;
+
+	let ciks: Vec<String> = assets.iter().filter_map(|asset| asset.cik.clone()).collect();
+	let coingecko_ids: Vec<String> = assets.iter().filter_map(|asset| asset.coingecko_id.clone()).collect();
+
+	let (securities, cryptocurrencies): (Vec<SecurityDetail>, Vec<CryptocurrencyDetail>) = tokio::try_join!(
+		state.service_security.securities(&ciks),
+		state.service_cryptocurrency.cryptocurrencies(&coingecko_ids),
+	)?;
+
+	let assets: HashMap<i32, AssetDetail> = assets.into_iter().map(|asset| (asset.asset_id, asset)).collect();
+
+	let securities: HashMap<String, SecurityDetail> = securities.into_iter().map(
+		|security| (security.cik.clone(), security)
+	).collect();
+
+	let cryptocurrencies: HashMap<String, CryptocurrencyDetail> = cryptocurrencies.into_iter().map(
+		|cryptocurrency| (cryptocurrency.coingecko_id.clone(), cryptocurrency)
+	).collect();
+
+	let mut positions: Vec<PositionDetail> = Vec::with_capacity(rows.len());
+
+	for row in rows
+	{
+		let asset: &AssetDetail = match assets.get(&row.asset_id)
+		{
+			Some(asset) => asset,
+			None =>
+			{
+				eprintln!("service-asset has no asset {} (position {}), leaving it out", row.asset_id, row.id);
+
+				continue;
+			}
+		};
+
+		let security: Option<&SecurityDetail> = asset.cik.as_ref().and_then(|cik| securities.get(cik));
+
+		let cryptocurrency: Option<&CryptocurrencyDetail> = asset.coingecko_id.as_ref().and_then(
+			|coingecko_id| cryptocurrencies.get(coingecko_id)
+		);
+
+		positions.push(
+			PositionDetail
+			{
+				id: row.id,
+				asset_id: row.asset_id,
+				balance: row.balance,
+				percent_allocation: row.percent_allocation,
+				effective_sector: row.sector_override.clone().unwrap_or_else(|| asset.sector.clone()),
+				sector_override: row.sector_override,
+				created: row.created,
+				asset_type: asset.asset_type.clone(),
+				name: asset.name.clone(),
+				sector: asset.sector.clone(),
+				industry: asset.industry.clone(),
+				cik: asset.cik.clone(),
+				price: security.map(|security| security.price),
+				exchange: security.and_then(|security| security.exchange.clone()),
+				coingecko_id: asset.coingecko_id.clone(),
+				symbol: security.and_then(|security| security.ticker.clone()).or_else(
+					|| cryptocurrency.map(|cryptocurrency| cryptocurrency.symbol.clone())
+				),
+			}
+		);
+	}
 
 	let mut sectors: BTreeMap<String, SectorSummary> = BTreeMap::new();
 
@@ -449,4 +561,330 @@ async fn delete_sector_allocation(
 	}
 
 	Ok(StatusCode::NO_CONTENT)
+}
+
+
+/**
+* DB tests need APP__DATABASE__URL pointing at a scratch database where the other services have already set up their
+* tables. Run with: cargo test -- --ignored --test-threads=1
+*/
+#[cfg(test)]
+mod tests
+{
+	use std::env;
+	use std::sync::{ Arc, Mutex };
+
+	use axum::body::Body;
+	use axum::extract::State as AxumState;
+	use axum::http::{ HeaderMap, Request };
+	use dotenvy::dotenv;
+	use sqlx::MySqlPool;
+	use tokio::net::TcpListener;
+	use tower::ServiceExt;
+
+	use super::*;
+	use crate::service_asset::ServiceAsset;
+	use crate::service_cryptocurrency::ServiceCryptocurrency;
+	use crate::service_security::ServiceSecurity;
+
+
+	const SERVICE_KEY: &str = "test-service-key";
+	const LOOKUP_KEY: &str = "lookup-key";
+
+	type Requests = Arc<Mutex<Vec<(String, Value)>>>;
+
+	/**
+	* A stand-in for service-asset, service-security and service-cryptocurrency on a random port. Records every batch
+	* request (path and body) and answers with the given asset, security and cryptocurrency rows.
+	*/
+	async fn fake_lookup_services(assets: Value, securities: Value, cryptocurrencies: Value) -> (String, Requests)
+	{
+		let requests: Requests = Arc::new(Mutex::new(Vec::new()));
+
+		async fn lookup(
+			AxumState((answer, path, requests)): AxumState<(Value, &'static str, Requests)>,
+			headers: HeaderMap,
+			Json(body): Json<Value>,
+		) -> Result<Json<Value>, StatusCode>
+		{
+			if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer lookup-key")
+			{
+				return Err(StatusCode::UNAUTHORIZED);
+			}
+
+			requests.lock().unwrap().push((path.to_string(), body));
+
+			Ok(Json(answer))
+		}
+
+		let app: Router = Router::new().route(
+			"/asset/batch",
+			post(lookup).with_state((assets, "/asset/batch", requests.clone())),
+		).route(
+			"/security/batch",
+			post(lookup).with_state((securities, "/security/batch", requests.clone())),
+		).route(
+			"/cryptocurrency/batch",
+			post(lookup).with_state((cryptocurrencies, "/cryptocurrency/batch", requests.clone())),
+		);
+
+		let listener: TcpListener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let url: String = format!("http://{}", listener.local_addr().unwrap());
+
+		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+		(url, requests)
+	}
+
+	fn state(db: &MySqlPool, asset_url: &str, security_url: &str, cryptocurrency_url: &str) -> AppState
+	{
+		AppState
+		{
+			db: db.clone(),
+			service_key: Arc::from(SERVICE_KEY),
+			service_asset: ServiceAsset::new(asset_url, LOOKUP_KEY).unwrap(),
+			service_security: ServiceSecurity::new(security_url, LOOKUP_KEY).unwrap(),
+			service_cryptocurrency: ServiceCryptocurrency::new(cryptocurrency_url, LOOKUP_KEY).unwrap(),
+		}
+	}
+
+	async fn get_portfolio(state: AppState, user_id: u64, portfolio_id: u64) -> (StatusCode, Value)
+	{
+		let request = Request::builder().uri(format!("/portfolio/{}", portfolio_id)).header(
+			"authorization",
+			format!("Bearer {}", SERVICE_KEY),
+		).header(
+			"x-user-id",
+			user_id.to_string(),
+		).body(
+			Body::empty()
+		).unwrap();
+
+		let response = crate::app(state).oneshot(request).await.unwrap();
+
+		let status: StatusCode = response.status();
+
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+		(status, serde_json::from_slice(&bytes).unwrap())
+	}
+
+	/**
+	* A user with a portfolio holding a security (60%, sector overridden to Energy) and a cryptocurrency (30%).
+	* Returns (user id, portfolio id, security asset id, cryptocurrency asset id).
+	*/
+	async fn create_test_portfolio(db: &MySqlPool) -> (u64, u64, u64, u64)
+	{
+		delete_test_portfolio(db).await;
+
+		let user_id: u64 = sqlx::query(
+			"INSERT INTO user (email, password) VALUES ('service-portfolio-route-test@example.com', 'x')"
+		).execute(
+			db
+		).await.unwrap().last_insert_id();
+
+		let portfolio_id: u64 = sqlx::query("INSERT INTO portfolio (user_id, name) VALUES (?, 'Route Test')").bind(
+			user_id
+		).execute(
+			db
+		).await.unwrap().last_insert_id();
+
+		let security_asset_id: u64 = sqlx::query(
+			r#"
+				INSERT INTO asset (name, type, sector, industry)
+				VALUES ('Portfolio Route Test Corp', 'security', 'Technology', 'Semiconductors')
+			"#
+		).execute(
+			db
+		).await.unwrap().last_insert_id();
+
+		let cryptocurrency_asset_id: u64 = sqlx::query(
+			r#"
+				INSERT INTO asset (name, type, sector, industry)
+				VALUES ('Portfolio Route Test Coin', 'cryptocurrency', 'Layer 1', 'Other')
+			"#
+		).execute(
+			db
+		).await.unwrap().last_insert_id();
+
+		sqlx::query(
+			r#"
+				INSERT INTO `position` (asset_id, portfolio_id, percent_allocation, balance, sector_override)
+				VALUES (?, ?, 60, 10, 'Energy'), (?, ?, 30, 0.5, NULL)
+			"#
+		).bind(
+			security_asset_id
+		).bind(
+			portfolio_id
+		).bind(
+			cryptocurrency_asset_id
+		).bind(
+			portfolio_id
+		).execute(
+			db
+		).await.unwrap();
+
+		(user_id, portfolio_id, security_asset_id, cryptocurrency_asset_id)
+	}
+
+	async fn delete_test_portfolio(db: &MySqlPool)
+	{
+		sqlx::query("DELETE FROM user WHERE email = 'service-portfolio-route-test@example.com'").execute(
+			db
+		).await.unwrap();
+
+		sqlx::query("DELETE FROM asset WHERE name LIKE 'Portfolio Route Test%'").execute(db).await.unwrap();
+	}
+
+	async fn test_db() -> MySqlPool
+	{
+		dotenv().ok();
+
+		let db: MySqlPool = MySqlPool::connect(&env::var("APP__DATABASE__URL").unwrap()).await.unwrap();
+
+		crate::database_schema::prepare(&db).await.unwrap();
+
+		db
+	}
+
+	#[tokio::test]
+	#[ignore]
+	async fn read_fills_positions_from_one_batch_call_per_service()
+	{
+		let db: MySqlPool = test_db().await;
+		let (user_id, portfolio_id, security_asset_id, cryptocurrency_asset_id) = create_test_portfolio(&db).await;
+
+		let (url, requests) = fake_lookup_services(
+			json!([
+				{
+					"asset_id": security_asset_id,
+					"type": "security",
+					"name": "Portfolio Route Test Corp",
+					"sector": "Technology",
+					"industry": "Semiconductors",
+					"cik": "9999971",
+					"coingecko_id": null,
+				},
+				{
+					"asset_id": cryptocurrency_asset_id,
+					"type": "cryptocurrency",
+					"name": "Portfolio Route Test Coin",
+					"sector": "Layer 1",
+					"industry": "Other",
+					"cik": null,
+					"coingecko_id": "route-test-coin",
+				},
+			]),
+			json!([{ "cik": "9999971", "ticker": "RTC", "exchange": "NYSE", "price": 12.5 }]),
+			json!([{ "coingecko_id": "route-test-coin", "symbol": "rtc" }]),
+		).await;
+
+		let (status, body) = get_portfolio(state(&db, &url, &url, &url), user_id, portfolio_id).await;
+
+		assert_eq!(status, StatusCode::OK, "{}", body);
+
+		let recorded: Vec<(String, Value)> = requests.lock().unwrap().clone();
+
+		assert_eq!(recorded.len(), 3, "one batch call to each service: {:?}", recorded);
+		assert_eq!(
+			recorded[0],
+			("/asset/batch".to_string(), json!({ "asset_ids": [security_asset_id, cryptocurrency_asset_id] })),
+			"service-asset is asked first",
+		);
+		assert!(recorded.contains(&("/security/batch".to_string(), json!({ "ciks": ["9999971"] }))));
+		assert!(
+			recorded.contains(&("/cryptocurrency/batch".to_string(), json!({ "coingecko_ids": ["route-test-coin"] })))
+		);
+
+		let positions: &Vec<Value> = body["positions"].as_array().unwrap();
+
+		assert_eq!(positions.len(), 2);
+
+		let security: &Value = &positions[0];
+
+		assert_eq!(security["asset_id"].as_u64(), Some(security_asset_id));
+		assert_eq!(security["type"], "security");
+		assert_eq!(security["name"], "Portfolio Route Test Corp");
+		assert_eq!(security["sector"], "Technology");
+		assert_eq!(security["effective_sector"], "Energy");
+		assert_eq!(security["cik"], "9999971");
+		assert_eq!(security["symbol"], "RTC");
+		assert_eq!(security["exchange"], "NYSE");
+		assert_eq!(security["price"], 12.5);
+		assert!(security["coingecko_id"].is_null());
+
+		let cryptocurrency: &Value = &positions[1];
+
+		assert_eq!(cryptocurrency["asset_id"].as_u64(), Some(cryptocurrency_asset_id));
+		assert_eq!(cryptocurrency["type"], "cryptocurrency");
+		assert_eq!(cryptocurrency["effective_sector"], "Layer 1");
+		assert_eq!(cryptocurrency["coingecko_id"], "route-test-coin");
+		assert_eq!(cryptocurrency["symbol"], "rtc");
+		assert!(cryptocurrency["price"].is_null());
+		assert!(cryptocurrency["cik"].is_null());
+
+		assert_eq!(body["total_percent_allocation"], 90.0);
+		assert_eq!(
+			body["sectors"],
+			json!([
+				{ "sector": "Energy", "actual_percent": 60.0, "target_percent": null },
+				{ "sector": "Layer 1", "actual_percent": 30.0, "target_percent": null },
+			]),
+		);
+
+		delete_test_portfolio(&db).await;
+	}
+
+	#[tokio::test]
+	#[ignore]
+	async fn read_answers_503_when_a_lookup_service_is_down()
+	{
+		let db: MySqlPool = test_db().await;
+		let (user_id, portfolio_id, security_asset_id, _) = create_test_portfolio(&db).await;
+
+		let (url, _) = fake_lookup_services(
+			json!([
+				{
+					"asset_id": security_asset_id,
+					"type": "security",
+					"name": "Portfolio Route Test Corp",
+					"sector": "Technology",
+					"industry": "Semiconductors",
+					"cik": "9999971",
+					"coingecko_id": null,
+				},
+			]),
+			json!([]),
+			json!([]),
+		).await;
+
+		let (status, _) = get_portfolio(state(&db, &url, "http://127.0.0.1:1", &url), user_id, portfolio_id).await;
+
+		assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+		let (status, _) = get_portfolio(state(&db, "http://127.0.0.1:1", &url, &url), user_id, portfolio_id).await;
+
+		assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+		delete_test_portfolio(&db).await;
+	}
+
+	#[tokio::test]
+	#[ignore]
+	async fn read_of_an_empty_portfolio_asks_no_service()
+	{
+		let db: MySqlPool = test_db().await;
+		let (user_id, portfolio_id, _, _) = create_test_portfolio(&db).await;
+
+		sqlx::query("DELETE FROM `position` WHERE portfolio_id = ?").bind(portfolio_id).execute(&db).await.unwrap();
+
+		let down: &str = "http://127.0.0.1:1";
+
+		let (status, body) = get_portfolio(state(&db, down, down, down), user_id, portfolio_id).await;
+
+		assert_eq!(status, StatusCode::OK, "{}", body);
+		assert_eq!(body["positions"], json!([]));
+
+		delete_test_portfolio(&db).await;
+	}
 }
