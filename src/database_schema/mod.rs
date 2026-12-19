@@ -1,7 +1,8 @@
 mod migration;
 mod view;
 
-use sqlx::MySqlPool;
+use sqlx::mysql::{ MySqlConnectOptions, MySqlConnection };
+use sqlx::{ ConnectOptions, Connection, MySqlPool };
 
 
 /// Tables other services own that this service's tables point at
@@ -10,6 +11,25 @@ const REQUIRED_TABLES: [&str; 3] = [
 	"sector",
 	"user",
 ];
+
+/**
+* Creates the database named in the URL if it doesn't exist yet. Connects through information_schema first, since the
+* named database can't be connected to before it exists.
+*/
+pub async fn create_database(options: &MySqlConnectOptions) -> Result<(), Box<dyn std::error::Error>>
+{
+	let name: &str = options.get_database().ok_or("Database URL has no database name")?;
+
+	let mut connection: MySqlConnection = options.clone().database("information_schema").connect().await?;
+
+	sqlx::query(&format!("CREATE DATABASE IF NOT EXISTS `{}`", name.replace('`', "``"))).execute(
+		&mut connection
+	).await?;
+
+	connection.close().await?;
+
+	Ok(())
+}
 
 /**
 * Creates this service's tables and triggers (migrations run once each), then recreates its views.
@@ -244,5 +264,39 @@ mod tests
 		assert_eq!(total, rust_decimal::Decimal::ONE_HUNDRED);
 
 		delete_test_portfolio(&db).await;
+	}
+
+	#[tokio::test]
+	#[ignore]
+	async fn create_database_creates_a_missing_database()
+	{
+		dotenvy::dotenv().ok();
+
+		let name: &str = "service_portfolio_create_database_test";
+
+		let url: String = std::env::var("APP__DATABASE__URL").unwrap();
+
+		let options: MySqlConnectOptions = url.parse::<MySqlConnectOptions>().unwrap().database(name);
+
+		let mut connection: MySqlConnection = options.clone().database("information_schema").connect().await.unwrap();
+
+		sqlx::query(&format!("DROP DATABASE IF EXISTS {}", name)).execute(&mut connection).await.unwrap();
+
+		create_database(&options).await.unwrap();
+
+		// Running it again on a database that exists changes nothing
+		create_database(&options).await.unwrap();
+
+		let (count,): (i64,) = sqlx::query_as(
+			"SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = ?"
+		).bind(
+			name
+		).fetch_one(
+			&mut connection
+		).await.unwrap();
+
+		sqlx::query(&format!("DROP DATABASE {}", name)).execute(&mut connection).await.unwrap();
+
+		assert_eq!(count, 1);
 	}
 }

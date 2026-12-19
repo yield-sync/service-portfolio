@@ -106,6 +106,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 		Some("+00:00".to_string())
 	);
 
+	database_schema::create_database(&options).await?;
+
 	let db: MySqlPool = MySqlPoolOptions::new().max_connections(5).acquire_timeout(
 		Duration::from_secs(10)
 	).connect_with(
