@@ -12,17 +12,15 @@ mod service_security;
 mod util;
 
 use std::env;
-use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::routing::get;
 use axum::Router;
 use dotenvy::dotenv;
-use sqlx::mysql::{ MySqlConnectOptions, MySqlPoolOptions };
 use sqlx::MySqlPool;
 use tokio::net::TcpListener;
 
+use crate::database::database_connection::DatabaseConnection;
 use crate::service_asset::ServiceAsset;
 use crate::service_cryptocurrency::ServiceCryptocurrency;
 use crate::service_security::ServiceSecurity;
@@ -54,10 +52,6 @@ fn app(state: AppState) -> Router
 async fn main() -> Result<(), Box<dyn std::error::Error>>
 {
 	dotenv().ok();
-
-	let database_url: String = env::var("APP__DATABASE__URL").map_err(
-		|_| "APP__DATABASE__URL environment variable not set"
-	)?;
 
 	let service_key: String = env::var("APP__SERVICE_KEY").map(|key| key.trim().to_string()).unwrap_or_default();
 
@@ -101,20 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 
 	let port: String = env::var("PORT").unwrap_or_else(|_| "8080".to_string());
 
-	// Session time zone UTC: DATETIME values are read as UTC, like server
-	let options: MySqlConnectOptions = MySqlConnectOptions::from_str(&database_url)?.timezone(
-		Some("+00:00".to_string())
-	);
-
-	database_schema::create_database(&options).await?;
-
-	let db: MySqlPool = MySqlPoolOptions::new().max_connections(5).acquire_timeout(
-		Duration::from_secs(10)
-	).connect_with(
-		options
-	).await?;
-
-	database_schema::prepare(&db).await?;
+	let db_connection: DatabaseConnection = DatabaseConnection::new().await?;
 
 	// [::] so Railway's private network (IPv6) can reach it; 0.0.0.0 on machines without IPv6
 	let listener: TcpListener = match TcpListener::bind(format!("[::]:{}", port)).await
@@ -127,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 
 	let state: AppState = AppState
 	{
-		db,
+		db: db_connection.pool().clone(),
 		service_key: Arc::from(service_key),
 		service_asset,
 		service_security,
