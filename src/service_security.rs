@@ -21,7 +21,8 @@ pub struct SecurityDetail
 	pub ticker: Option<String>,
 	pub exchange: Option<String>,
 
-	pub price: Decimal,
+	/// Null when service-security sends none
+	pub price: Option<Decimal>,
 }
 
 
@@ -83,5 +84,23 @@ impl ServiceSecurity
 		response.json().await.map_err(
 			|error| ApiError::Internal(format!("service-security sent an unreadable response: {}", error))
 		)
+	}
+}
+
+
+#[cfg(test)]
+mod tests
+{
+	use super::*;
+
+
+	#[test]
+	fn a_security_without_a_price_can_be_read()
+	{
+		let security: SecurityDetail = serde_json::from_value(
+			json!({ "cik": "320193", "ticker": "AAPL", "exchange": "Nasdaq" })
+		).unwrap();
+
+		assert_eq!(security.price, None);
 	}
 }

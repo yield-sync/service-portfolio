@@ -308,7 +308,7 @@ async fn read(
 				sector: asset.sector.clone(),
 				industry: asset.industry.clone(),
 				cik: asset.cik.clone(),
-				price: security.map(|security| security.price),
+				price: security.and_then(|security| security.price),
 				exchange: security.and_then(|security| security.exchange.clone()),
 				coingecko_id: asset.coingecko_id.clone(),
 				symbol: security.and_then(|security| security.ticker.clone()).or_else(
