@@ -122,6 +122,17 @@ struct PortfolioDetail
 }
 
 
+/// What the other services know about a set of assets
+pub(crate) struct AssetLookups
+{
+	pub assets: HashMap<i32, AssetDetail>,
+	/// By CIK
+	pub securities: HashMap<String, SecurityDetail>,
+	/// By CoinGecko id
+	pub cryptocurrencies: HashMap<String, CryptocurrencyDetail>,
+}
+
+
 fn double_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
 where
 	D: Deserializer<'de>,
@@ -154,13 +165,13 @@ pub fn router() -> Router<AppState>
 }
 
 
-fn valid_name(name: &str) -> ApiResult<String>
+pub(crate) fn valid_name(kind: &str, name: &str) -> ApiResult<String>
 {
 	let name: String = name.trim().to_string();
 
 	if name.is_empty() || name.chars().count() > 255
 	{
-		return Err(ApiError::bad_request("Portfolio name must be 1-255 characters"));
+		return Err(ApiError::bad_request(format!("{} name must be 1-255 characters", kind)));
 	}
 
 	Ok(name)
@@ -198,6 +209,62 @@ async fn valid_sector(state: &AppState, sector: &str) -> ApiResult<()>
 	Ok(())
 }
 
+/// The asset id named by exactly one of asset_id / cik / coingecko_id
+pub(crate) async fn find_asset_id(
+	state: &AppState,
+	asset_id: Option<i32>,
+	cik: Option<&str>,
+	coingecko_id: Option<&str>,
+) -> ApiResult<i32>
+{
+	let found: Option<i32> = match (asset_id, cik, coingecko_id)
+	{
+		(Some(asset_id), None, None) => state.service_asset.asset_id(&format!("/asset/{}", asset_id)).await?,
+		(None, Some(cik), None) =>
+		{
+			let cik: String = normalize_cik(cik).ok_or_else(|| ApiError::bad_request("Invalid cik"))?;
+
+			state.service_asset.asset_id(&format!("/asset/security/{}", cik)).await?
+		}
+		(None, None, Some(coingecko_id)) =>
+		{
+			let coingecko_id: String = sanitize_coingecko_id(coingecko_id).ok_or_else(
+				|| ApiError::bad_request("Invalid coingecko_id")
+			)?;
+
+			state.service_asset.asset_id(&format!("/asset/cryptocurrency/{}", coingecko_id)).await?
+		}
+		_ => return Err(ApiError::bad_request("Provide exactly one of asset_id, cik, or coingecko_id")),
+	};
+
+	found.ok_or_else(|| ApiError::not_found("Asset not found"))
+}
+
+/// One batch call to each service: service-asset first, then the other two at the same time
+pub(crate) async fn lookup_assets(state: &AppState, asset_ids: &[i32]) -> ApiResult<AssetLookups>
+{
+	let assets: Vec<AssetDetail> = state.service_asset.assets(asset_ids).await?;
+
+	let ciks: Vec<String> = assets.iter().filter_map(|asset| asset.cik.clone()).collect();
+	let coingecko_ids: Vec<String> = assets.iter().filter_map(|asset| asset.coingecko_id.clone()).collect();
+
+	let (securities, cryptocurrencies): (Vec<SecurityDetail>, Vec<CryptocurrencyDetail>) = tokio::try_join!(
+		state.service_security.securities(&ciks),
+		state.service_cryptocurrency.cryptocurrencies(&coingecko_ids),
+	)?;
+
+	Ok(
+		AssetLookups
+		{
+			assets: assets.into_iter().map(|asset| (asset.asset_id, asset)).collect(),
+			securities: securities.into_iter().map(|security| (security.cik.clone(), security)).collect(),
+			cryptocurrencies: cryptocurrencies.into_iter().map(
+				|cryptocurrency| (cryptocurrency.coingecko_id.clone(), cryptocurrency)
+			).collect(),
+		}
+	)
+}
+
 /// 404 (not 403) for portfolios the user does not own, so ids of other users' portfolios are not revealed
 async fn owned(state: &AppState, user_id: i32, id: i32) -> ApiResult<PortfolioRow>
 {
@@ -220,7 +287,7 @@ async fn create(
 	JsonBody(body): JsonBody<PortfolioBody>,
 ) -> ApiResult<(StatusCode, Json<PortfolioRow>)>
 {
-	let name: String = valid_name(&body.name)?;
+	let name: String = valid_name("Portfolio", &body.name)?;
 
 	if table_portfolio::count_by_user(&state.db, user_id).await? >= MAX_PORTFOLIOS_PER_USER
 	{
@@ -252,25 +319,7 @@ async fn read(
 
 	let asset_ids: Vec<i32> = rows.iter().map(|row| row.asset_id).collect();
 
-	let assets: Vec<AssetDetail> = state.service_asset.assets(&asset_ids).await?;
-
-	let ciks: Vec<String> = assets.iter().filter_map(|asset| asset.cik.clone()).collect();
-	let coingecko_ids: Vec<String> = assets.iter().filter_map(|asset| asset.coingecko_id.clone()).collect();
-
-	let (securities, cryptocurrencies): (Vec<SecurityDetail>, Vec<CryptocurrencyDetail>) = tokio::try_join!(
-		state.service_security.securities(&ciks),
-		state.service_cryptocurrency.cryptocurrencies(&coingecko_ids),
-	)?;
-
-	let assets: HashMap<i32, AssetDetail> = assets.into_iter().map(|asset| (asset.asset_id, asset)).collect();
-
-	let securities: HashMap<String, SecurityDetail> = securities.into_iter().map(
-		|security| (security.cik.clone(), security)
-	).collect();
-
-	let cryptocurrencies: HashMap<String, CryptocurrencyDetail> = cryptocurrencies.into_iter().map(
-		|cryptocurrency| (cryptocurrency.coingecko_id.clone(), cryptocurrency)
-	).collect();
+	let AssetLookups { assets, securities, cryptocurrencies } = lookup_assets(&state, &asset_ids).await?;
 
 	let mut positions: Vec<PositionDetail> = Vec::with_capacity(rows.len());
 
@@ -355,7 +404,7 @@ async fn rename(
 	JsonBody(body): JsonBody<PortfolioBody>,
 ) -> ApiResult<Json<PortfolioRow>>
 {
-	let name: String = valid_name(&body.name)?;
+	let name: String = valid_name("Portfolio", &body.name)?;
 
 	owned(&state, user_id, id).await?;
 
@@ -397,27 +446,7 @@ async fn create_position(
 		valid_sector(&state, sector).await?;
 	}
 
-	let asset_id: Option<i32> = match (body.asset_id, body.cik.as_deref(), body.coingecko_id.as_deref())
-	{
-		(Some(asset_id), None, None) => state.service_asset.asset_id(&format!("/asset/{}", asset_id)).await?,
-		(None, Some(cik), None) =>
-		{
-			let cik: String = normalize_cik(cik).ok_or_else(|| ApiError::bad_request("Invalid cik"))?;
-
-			state.service_asset.asset_id(&format!("/asset/security/{}", cik)).await?
-		}
-		(None, None, Some(coingecko_id)) =>
-		{
-			let coingecko_id: String = sanitize_coingecko_id(coingecko_id).ok_or_else(
-				|| ApiError::bad_request("Invalid coingecko_id")
-			)?;
-
-			state.service_asset.asset_id(&format!("/asset/cryptocurrency/{}", coingecko_id)).await?
-		}
-		_ => return Err(ApiError::bad_request("Provide exactly one of asset_id, cik, or coingecko_id")),
-	};
-
-	let asset_id: i32 = asset_id.ok_or_else(|| ApiError::not_found("Asset not found"))?;
+	let asset_id: i32 = find_asset_id(&state, body.asset_id, body.cik.as_deref(), body.coingecko_id.as_deref()).await?;
 
 	if table_position::count_by_portfolio(&state.db, id).await? >= MAX_POSITIONS_PER_PORTFOLIO
 	{
@@ -569,7 +598,7 @@ async fn delete_sector_allocation(
 * tables. Run with: cargo test -- --ignored --test-threads=1
 */
 #[cfg(test)]
-mod tests
+pub(crate) mod tests
 {
 	use std::env;
 	use std::sync::{ Arc, Mutex };
@@ -588,16 +617,16 @@ mod tests
 	use crate::service_security::ServiceSecurity;
 
 
-	const SERVICE_KEY: &str = "test-service-key";
+	pub(crate) const SERVICE_KEY: &str = "test-service-key";
 	const LOOKUP_KEY: &str = "lookup-key";
 
-	type Requests = Arc<Mutex<Vec<(String, Value)>>>;
+	pub(crate) type Requests = Arc<Mutex<Vec<(String, Value)>>>;
 
 	/**
 	* A stand-in for service-asset, service-security and service-cryptocurrency on a random port. Records every batch
 	* request (path and body) and answers with the given asset, security and cryptocurrency rows.
 	*/
-	async fn fake_lookup_services(assets: Value, securities: Value, cryptocurrencies: Value) -> (String, Requests)
+	pub(crate) async fn fake_lookup_services(assets: Value, securities: Value, cryptocurrencies: Value) -> (String, Requests)
 	{
 		let requests: Requests = Arc::new(Mutex::new(Vec::new()));
 
@@ -636,7 +665,7 @@ mod tests
 		(url, requests)
 	}
 
-	fn state(db: &MySqlPool, asset_url: &str, security_url: &str, cryptocurrency_url: &str) -> AppState
+	pub(crate) fn state(db: &MySqlPool, asset_url: &str, security_url: &str, cryptocurrency_url: &str) -> AppState
 	{
 		AppState
 		{
@@ -736,7 +765,7 @@ mod tests
 		sqlx::query("DELETE FROM asset WHERE name LIKE 'Portfolio Route Test%'").execute(db).await.unwrap();
 	}
 
-	async fn test_db() -> MySqlPool
+	pub(crate) async fn test_db() -> MySqlPool
 	{
 		dotenv().ok();
 

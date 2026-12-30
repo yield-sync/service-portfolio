@@ -6,6 +6,7 @@ mod database;
 mod database_schema;
 mod error;
 mod route;
+mod route_watchlist;
 mod service_asset;
 mod service_cryptocurrency;
 mod service_security;
@@ -41,11 +42,11 @@ pub struct AppState
 }
 
 /**
-* `/health` is open; every portfolio route needs the service key (see auth.rs)
+* `/health` is open; every other route needs the service key (see auth.rs)
 */
 fn app(state: AppState) -> Router
 {
-	Router::new().route("/health", get(|| async { "ok" })).merge(route::router()).with_state(state)
+	Router::new().route("/health", get(|| async { "ok" })).merge(route::router()).merge(route_watchlist::router()).with_state(state)
 }
 
 #[tokio::main]
