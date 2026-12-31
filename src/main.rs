@@ -8,6 +8,7 @@ mod error;
 mod route;
 mod route_watchlist;
 mod service_asset;
+mod service_candle;
 mod service_cryptocurrency;
 mod service_security;
 mod util;
@@ -23,6 +24,7 @@ use tokio::net::TcpListener;
 
 use crate::database::database_connection::DatabaseConnection;
 use crate::service_asset::ServiceAsset;
+use crate::service_candle::ServiceCandle;
 use crate::service_cryptocurrency::ServiceCryptocurrency;
 use crate::service_security::ServiceSecurity;
 
@@ -39,6 +41,8 @@ pub struct AppState
 	pub service_asset: ServiceAsset,
 	pub service_security: ServiceSecurity,
 	pub service_cryptocurrency: ServiceCryptocurrency,
+	/// None when not configured: watchlists then show no prices
+	pub service_candle: Option<ServiceCandle>,
 }
 
 /**
@@ -94,6 +98,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 		service_cryptocurrency_key.trim(),
 	)?;
 
+	let service_candle: Option<ServiceCandle> = match (
+		env::var("APP__SERVICE_CANDLE__URL"),
+		env::var("APP__SERVICE_CANDLE__KEY"),
+	)
+	{
+		(Ok(url), Ok(key)) => Some(ServiceCandle::new(&url, key.trim())?),
+		_ =>
+		{
+			eprintln!("APP__SERVICE_CANDLE__URL / KEY not set: watchlists will show no prices");
+
+			None
+		}
+	};
+
 	let port: String = env::var("PORT").unwrap_or_else(|_| "8080".to_string());
 
 	let db_connection: DatabaseConnection = DatabaseConnection::new().await?;
@@ -114,6 +132,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 		service_asset,
 		service_security,
 		service_cryptocurrency,
+		service_candle,
 	};
 
 	axum::serve(listener, app(state)).await?;
@@ -144,6 +163,7 @@ mod tests
 			service_asset: ServiceAsset::new("http://127.0.0.1:1", "unused").unwrap(),
 			service_security: ServiceSecurity::new("http://127.0.0.1:1", "unused").unwrap(),
 			service_cryptocurrency: ServiceCryptocurrency::new("http://127.0.0.1:1", "unused").unwrap(),
+			service_candle: None,
 		};
 
 		let mut request = axum::http::Request::builder().uri("/portfolio");
@@ -188,6 +208,7 @@ mod tests
 			service_asset: ServiceAsset::new("http://127.0.0.1:1", "unused").unwrap(),
 			service_security: ServiceSecurity::new("http://127.0.0.1:1", "unused").unwrap(),
 			service_cryptocurrency: ServiceCryptocurrency::new("http://127.0.0.1:1", "unused").unwrap(),
+			service_candle: None,
 		};
 
 		let request = axum::http::Request::builder().uri("/health").body(axum::body::Body::empty()).unwrap();

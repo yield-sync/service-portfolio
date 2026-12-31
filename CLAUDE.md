@@ -49,6 +49,9 @@ tables. It may read another service's tables, but never changes them: it asks th
 - service-portfolio → service-asset `POST /asset/batch`, then service-security `POST /security/batch` (CIKs) and
   service-cryptocurrency `POST /cryptocurrency/batch` (CoinGecko ids) at the same time, to show a portfolio. One call
   each, never one per position. It never reads the `asset`, `security` or `cryptocurrency` tables.
+- service-portfolio → service-candle `POST /candles/changes` for a watchlist's prices and percent gains
+  (`src/service_candle.rs`). Optional: without it, or if it fails, the watchlist loads without prices. It never reads
+  `asset_candle`.
 - Calls to service-security and service-cryptocurrency send `Authorization: Bearer <key>`, matching that service's
   `APP__SERVICE_KEY`.
 - service-cryptocurrency's other logic (CoinGecko lookups, `/api/cryptocurrency`) still lives in server.

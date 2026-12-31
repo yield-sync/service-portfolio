@@ -674,6 +674,7 @@ pub(crate) mod tests
 			service_asset: ServiceAsset::new(asset_url, LOOKUP_KEY).unwrap(),
 			service_security: ServiceSecurity::new(security_url, LOOKUP_KEY).unwrap(),
 			service_cryptocurrency: ServiceCryptocurrency::new(cryptocurrency_url, LOOKUP_KEY).unwrap(),
+			service_candle: None,
 		}
 	}
 
