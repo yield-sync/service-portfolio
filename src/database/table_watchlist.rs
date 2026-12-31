@@ -36,6 +36,29 @@ pub async fn select_by_user(db: &MySqlPool, user_id: i32) -> Result<Vec<Watchlis
 	).await
 }
 
+pub async fn select_by_user_and_asset(
+	db: &MySqlPool,
+	user_id: i32,
+	asset_id: i32,
+) -> Result<Vec<WatchlistRow>, sqlx::Error>
+{
+	sqlx::query_as::<_, WatchlistRow>(
+		r#"
+			SELECT watchlist.id, watchlist.user_id, watchlist.name, watchlist.created
+			FROM watchlist
+			JOIN watchlist_asset ON watchlist_asset.watchlist_id = watchlist.id
+			WHERE watchlist.user_id = ? AND watchlist_asset.asset_id = ?
+			ORDER BY watchlist.id
+		"#
+	).bind(
+		user_id
+	).bind(
+		asset_id
+	).fetch_all(
+		db
+	).await
+}
+
 /**
 * @returns the watchlist only if it is owned by the user
 */
