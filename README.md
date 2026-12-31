@@ -98,7 +98,7 @@ Named lists of assets, with the same two headers. A user can have 10, each holdi
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| GET | `/watchlist` | | the user's watchlists |
+| GET | `/watchlist` | | the user's watchlists. Add `?cik=`, `?coingecko_id=` or `?asset_id=` for only those holding it |
 | POST | `/watchlist` | `{ name }` | 201, the watchlist |
 | GET | `/watchlist/:id` | | the watchlist and its assets, looked up the same way as a portfolio's |
 | PUT | `/watchlist/:id` | `{ name }` | the watchlist |

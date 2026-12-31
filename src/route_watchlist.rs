@@ -1,4 +1,4 @@
-use axum::extract::State;
+use axum::extract::{ Query, State };
 use axum::http::StatusCode;
 use axum::routing::{ delete, get, post };
 use axum::{ Json, Router };
@@ -27,7 +27,7 @@ struct WatchlistBody
 * Exactly one of asset_id / cik / coingecko_id identifies the asset
 */
 #[derive(Deserialize)]
-struct WatchlistAssetCreate
+struct AssetRef
 {
 	asset_id: Option<i32>,
 	cik: Option<String>,
@@ -94,10 +94,26 @@ async fn owned(state: &AppState, user_id: i32, id: i32) -> ApiResult<WatchlistRo
 }
 
 
-/// GET /watchlist
-async fn list(State(state): State<AppState>, ServiceUser(user_id): ServiceUser) -> ApiResult<Json<Vec<WatchlistRow>>>
+/// GET /watchlist, or only the lists holding one asset with ?asset_id= / ?cik= / ?coingecko_id=
+async fn list(
+	State(state): State<AppState>,
+	ServiceUser(user_id): ServiceUser,
+	Query(asset): Query<AssetRef>,
+) -> ApiResult<Json<Vec<WatchlistRow>>>
 {
-	Ok(Json(table_watchlist::select_by_user(&state.db, user_id).await?))
+	if asset.asset_id.is_none() && asset.cik.is_none() && asset.coingecko_id.is_none()
+	{
+		return Ok(Json(table_watchlist::select_by_user(&state.db, user_id).await?));
+	}
+
+	let asset_id: i32 = find_asset_id(
+		&state,
+		asset.asset_id,
+		asset.cik.as_deref(),
+		asset.coingecko_id.as_deref(),
+	).await?;
+
+	Ok(Json(table_watchlist::select_by_user_and_asset(&state.db, user_id, asset_id).await?))
 }
 
 /// POST /watchlist
@@ -215,7 +231,7 @@ async fn add_asset(
 	State(state): State<AppState>,
 	ServiceUser(user_id): ServiceUser,
 	PathParam(id): PathParam<i32>,
-	JsonBody(body): JsonBody<WatchlistAssetCreate>,
+	JsonBody(body): JsonBody<AssetRef>,
 ) -> ApiResult<(StatusCode, Json<Value>)>
 {
 	owned(&state, user_id, id).await?;
@@ -416,6 +432,37 @@ mod tests
 		let (status, _) = send(app, Method::DELETE, &uri, user_id, Value::Null).await;
 
 		assert_eq!(status, StatusCode::NO_CONTENT);
+	}
+
+	#[tokio::test]
+	#[ignore]
+	async fn list_can_be_filtered_to_the_lists_holding_an_asset()
+	{
+		let db: MySqlPool = test_db().await;
+		let (user_id, other_user_id, asset_id) = create_test_rows(&db).await;
+
+		let lookup_url: String = fake_asset_lookup(asset_id).await;
+		let app: AppState = state(&db, &lookup_url, DOWN, DOWN);
+
+		let (_, holding) = send(app.clone(), Method::POST, "/watchlist", user_id, json!({ "name": "Holding" })).await;
+
+		send(app.clone(), Method::POST, "/watchlist", user_id, json!({ "name": "Empty" })).await;
+
+		let add: String = format!("/watchlist/{}/asset", holding["id"]);
+
+		send(app.clone(), Method::POST, &add, user_id, json!({ "asset_id": asset_id })).await;
+
+		let uri: String = format!("/watchlist?asset_id={}", asset_id);
+
+		let (status, body) = send(app.clone(), Method::GET, &uri, user_id, Value::Null).await;
+
+		assert_eq!(status, StatusCode::OK, "{}", body);
+		assert_eq!(body.as_array().unwrap().len(), 1, "{}", body);
+		assert_eq!(body[0]["name"], "Holding");
+
+		let (_, body) = send(app, Method::GET, &uri, other_user_id, Value::Null).await;
+
+		assert_eq!(body, json!([]));
 	}
 
 	#[tokio::test]
