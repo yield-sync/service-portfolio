@@ -3,11 +3,12 @@
 Owns the portfolio tables in the shared `yield_sync_v1` database:
 
 - `portfolio`, `portfolio_allocation_sector`, `position`
+- `watchlist`, `watchlist_asset`
 - the `before_insert_position` / `before_update_position` triggers (a portfolio's positions can't add up to more than
   100%)
 
-It also handles every portfolio route. Clients never call it directly: server checks the user's login, then forwards
-`/api/portfolio/...` here unchanged, with the service key and the user's id.
+It also handles every portfolio and watchlist route. Clients never call it directly: server checks the user's login,
+then forwards `/api/portfolio/...` and `/api/watchlist/...` here unchanged, with the service key and the user's id.
 
 ## Who owns which tables
 
@@ -20,7 +21,7 @@ tables, listed here. It can read the others, but never changes them.
 | service-asset | `asset`, `sector`, `industry` |
 | service-security | `security`, `security_profile`, `security_exchange_ticker`, `security_estimated_earnings_and_revenue`, `filing`, the `filing_*` tables, `sec_filing_info`, `sec_submission_file_hash`, and the `v_asset_security`, `v_security_*` and `v_stock` views |
 | service-cryptocurrency | `cryptocurrency`, `cryptocurrency_platform`, `query_cryptocurrency`, the `v_asset_cryptocurrency` view and the `create_cryptocurrency` procedure |
-| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `position` and its triggers |
+| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `position` and its triggers, `watchlist`, `watchlist_asset` |
 | service-candle | `asset_candle` and the `v_candle_*` views |
 
 The code that actually creates each service's tables is its migrations file.
@@ -90,6 +91,20 @@ Every other route needs both headers, which server sends:
 | GET | `/portfolio/:id/sector-allocation` | | `[{ sector, percent_allocation }]` |
 | PUT | `/portfolio/:id/sector-allocation/:sector` | `{ percent_allocation }` | creates or updates the target; targets can't total more than 100 |
 | DELETE | `/portfolio/:id/sector-allocation/:sector` | | 204 |
+
+### Watchlist routes
+
+Named lists of assets, with the same two headers. A user can have 10, each holding up to 100 assets.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/watchlist` | | the user's watchlists |
+| POST | `/watchlist` | `{ name }` | 201, the watchlist |
+| GET | `/watchlist/:id` | | the watchlist and its assets, looked up the same way as a portfolio's |
+| PUT | `/watchlist/:id` | `{ name }` | the watchlist |
+| DELETE | `/watchlist/:id` | | 204 |
+| POST | `/watchlist/:id/asset` | `{ asset_id \| cik \| coingecko_id }` | 201 `{ asset_id }` |
+| DELETE | `/watchlist/:id/asset/:asset_id` | | 204 |
 
 Adding a position asks service-asset for the asset id (`GET /asset/:id`, `/asset/security/:cik` or
 `/asset/cryptocurrency/:coingecko_id`); if service-asset is down it answers 503. Another user's portfolio answers 404,
