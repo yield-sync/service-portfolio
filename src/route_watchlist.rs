@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::extract::{ Query, State };
 use axum::http::StatusCode;
 use axum::routing::{ delete, get, post };
@@ -12,6 +14,7 @@ use crate::database::table_watchlist::{ self, WatchlistRow, MAX_ASSETS_PER_WATCH
 use crate::error::{ ApiError, ApiResult, JsonBody, PathParam };
 use crate::route::{ find_asset_id, lookup_assets, valid_name, AssetLookups };
 use crate::service_asset::AssetDetail;
+use crate::service_candle::AssetPrice;
 use crate::service_cryptocurrency::CryptocurrencyDetail;
 use crate::service_security::SecurityDetail;
 use crate::AppState;
@@ -47,9 +50,12 @@ struct WatchlistAssetDetail
 	sector: String,
 	industry: String,
 
+	/// Latest price and percent gain per timeframe (minutes), for assets that have candles
+	price: Option<Decimal>,
+	changes: Option<BTreeMap<String, Option<Decimal>>>,
+
 	/// Security only
 	cik: Option<String>,
-	price: Option<Decimal>,
 	exchange: Option<String>,
 
 	/// Cryptocurrency only
@@ -150,6 +156,12 @@ async fn read(
 
 	let AssetLookups { assets, securities, cryptocurrencies } = lookup_assets(&state, &asset_ids).await?;
 
+	let prices: Vec<AssetPrice> = match &state.service_candle
+	{
+		Some(service_candle) => service_candle.prices(&asset_ids).await,
+		None => Vec::new(),
+	};
+
 	let mut details: Vec<WatchlistAssetDetail> = Vec::with_capacity(rows.len());
 
 	for row in rows
@@ -171,6 +183,8 @@ async fn read(
 			|coingecko_id| cryptocurrencies.get(coingecko_id)
 		);
 
+		let price: Option<&AssetPrice> = prices.iter().find(|price| price.asset_id == row.asset_id);
+
 		details.push(
 			WatchlistAssetDetail
 			{
@@ -181,7 +195,8 @@ async fn read(
 				sector: asset.sector.clone(),
 				industry: asset.industry.clone(),
 				cik: asset.cik.clone(),
-				price: security.and_then(|security| security.price),
+				price: price.map(|price| price.price),
+				changes: price.map(|price| price.changes.clone()),
 				exchange: security.and_then(|security| security.exchange.clone()),
 				coingecko_id: asset.coingecko_id.clone(),
 				symbol: security.and_then(|security| security.ticker.clone()).or_else(
@@ -290,6 +305,7 @@ mod tests
 	use tower::ServiceExt;
 
 	use super::*;
+	use crate::service_candle::ServiceCandle;
 	use crate::route::tests::{ fake_lookup_services, state, test_db, SERVICE_KEY };
 
 
@@ -417,7 +433,8 @@ mod tests
 
 		assert_eq!(status, StatusCode::OK, "{}", body);
 		assert_eq!(body["assets"][0]["symbol"], "WTC");
-		assert_eq!(body["assets"][0]["price"], 3.5);
+		// Prices come from service-candle, which is not configured here
+		assert!(body["assets"][0]["price"].is_null());
 
 		let remove: String = format!("{}/asset/{}", uri, asset_id);
 
@@ -463,6 +480,80 @@ mod tests
 		let (_, body) = send(app, Method::GET, &uri, other_user_id, Value::Null).await;
 
 		assert_eq!(body, json!([]));
+	}
+
+	/**
+	* A service-candle that prices one asset. Returns its URL.
+	*/
+	async fn fake_candles(asset_id: u64) -> String
+	{
+		let app: Router = Router::new().route(
+			"/candles/changes",
+			post(
+				move || async move
+				{
+					Json(json!([{ "asset_id": asset_id, "price": 201.5, "changes": { "1": 0.5, "1440": null } }]))
+				}
+			),
+		);
+
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+
+		let url: String = format!("http://{}", listener.local_addr().unwrap());
+
+		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+		url
+	}
+
+	#[tokio::test]
+	#[ignore]
+	async fn assets_carry_the_price_and_changes_from_service_candle()
+	{
+		let db: MySqlPool = test_db().await;
+		let (user_id, _, asset_id) = create_test_rows(&db).await;
+
+		let lookup_url: String = fake_asset_lookup(asset_id).await;
+		let (read_url, _) = fake_lookup_services(
+			json!([
+				{
+					"asset_id": asset_id,
+					"type": "security",
+					"name": "Watchlist Test Corp",
+					"sector": "Technology",
+					"industry": "Semiconductors",
+					"cik": null,
+					"coingecko_id": null,
+				},
+			]),
+			json!([]),
+			json!([]),
+		).await;
+
+		let add_app: AppState = state(&db, &lookup_url, DOWN, DOWN);
+		let mut app: AppState = state(&db, &read_url, &read_url, &read_url);
+
+		app.service_candle = Some(ServiceCandle::new(&fake_candles(asset_id).await, "unused").unwrap());
+
+		let (_, list) = send(app.clone(), Method::POST, "/watchlist", user_id, json!({ "name": "Priced" })).await;
+
+		let uri: String = format!("/watchlist/{}", list["id"]);
+
+		send(add_app, Method::POST, &format!("{}/asset", uri), user_id, json!({ "asset_id": asset_id })).await;
+
+		let (status, body) = send(app.clone(), Method::GET, &uri, user_id, Value::Null).await;
+
+		assert_eq!(status, StatusCode::OK, "{}", body);
+		assert_eq!(body["assets"][0]["price"], 201.5);
+		assert_eq!(body["assets"][0]["changes"], json!({ "1": 0.5, "1440": null }));
+
+		// The list still loads when service-candle is down
+		app.service_candle = Some(ServiceCandle::new(DOWN, "unused").unwrap());
+
+		let (status, body) = send(app, Method::GET, &uri, user_id, Value::Null).await;
+
+		assert_eq!(status, StatusCode::OK, "{}", body);
+		assert!(body["assets"][0]["price"].is_null(), "{}", body);
 	}
 
 	#[tokio::test]

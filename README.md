@@ -100,7 +100,7 @@ Named lists of assets, with the same two headers. A user can have 10, each holdi
 |---|---|---|---|
 | GET | `/watchlist` | | the user's watchlists. Add `?cik=`, `?coingecko_id=` or `?asset_id=` for only those holding it |
 | POST | `/watchlist` | `{ name }` | 201, the watchlist |
-| GET | `/watchlist/:id` | | the watchlist and its assets, looked up the same way as a portfolio's |
+| GET | `/watchlist/:id` | | the watchlist and its assets, looked up the same way as a portfolio's. Assets with candles also get `price` and `changes` (percent per timeframe, from service-candle) |
 | PUT | `/watchlist/:id` | `{ name }` | the watchlist |
 | DELETE | `/watchlist/:id` | | 204 |
 | POST | `/watchlist/:id/asset` | `{ asset_id \| cik \| coingecko_id }` | 201 `{ asset_id }` |
@@ -123,6 +123,8 @@ See `.env.example`.
 | `APP__SERVICE_SECURITY__KEY` | yes | service-security's `APP__SERVICE_KEY` |
 | `APP__SERVICE_CRYPTOCURRENCY__URL` | yes | service-cryptocurrency, e.g. `http://service-cryptocurrency.railway.internal:8080` |
 | `APP__SERVICE_CRYPTOCURRENCY__KEY` | yes | service-cryptocurrency's `APP__SERVICE_KEY` |
+| `APP__SERVICE_CANDLE__URL` | no | service-candle, for watchlist prices and gains |
+| `APP__SERVICE_CANDLE__KEY` | no | service-candle's `APP__SERVICE_KEY` |
 | `APP__SERVICE_KEY` | yes | Shared secret. server's `APP__SERVICE_PORTFOLIO__KEY` must be the same value |
 | `PORT` | no | Defaults to `8080` |
 
