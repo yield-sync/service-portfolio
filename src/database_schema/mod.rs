@@ -52,6 +52,21 @@ pub async fn prepare(db: &MySqlPool) -> Result<(), Box<dyn std::error::Error>>
 		return Err(format!("Missing tables {:?}. Start the services that own them first.", missing).into());
 	}
 
+	let (industry_sector_count,): (i64,) = sqlx::query_as(
+		r#"
+			SELECT COUNT(*)
+			FROM information_schema.columns
+			WHERE table_schema = DATABASE() AND table_name = 'industry' AND column_name = 'sector'
+		"#
+	).fetch_one(
+		db
+	).await?;
+
+	if industry_sector_count == 0
+	{
+		return Err("Missing column industry.sector. Deploy the newest service-asset first.".into());
+	}
+
 	sqlx::query(
 		r#"
 			CREATE TABLE IF NOT EXISTS service_portfolio_schema_migration (

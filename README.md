@@ -91,7 +91,7 @@ Every other route needs both headers, which server sends:
 | GET | `/portfolio/:id/sector-allocation` | | `[{ sector, percent_allocation }]` |
 | PUT | `/portfolio/:id/sector-allocation/:sector` | `{ percent_allocation }` | creates or updates the target; targets can't total more than 100 |
 | DELETE | `/portfolio/:id/sector-allocation/:sector` | | 204 |
-| PUT | `/portfolio/:id/industry-allocation/:industry` | `{ percent_allocation }` | optional target per industry; targets can't total more than 100 |
+| PUT | `/portfolio/:id/industry-allocation/:industry` | `{ percent_allocation }` | optional target as a percent of the industry's sector; each sector's industry targets can't total more than 100 |
 | DELETE | `/portfolio/:id/industry-allocation/:industry` | | 204 |
 
 ### Watchlist routes

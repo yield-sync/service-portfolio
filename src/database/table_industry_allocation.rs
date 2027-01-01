@@ -26,14 +26,25 @@ pub async fn select_by_portfolio(db: &MySqlPool, portfolio_id: i32) -> Result<Ve
 }
 
 /**
-* Sum of targets for the portfolio, excluding one industry (the one being set)
+* Sum of the portfolio's targets for industries in the same sector as `industry`, excluding `industry` itself
 */
-pub async fn total_excluding(db: &MySqlPool, portfolio_id: i32, industry: &str) -> Result<Decimal, sqlx::Error>
+pub async fn total_for_sector_excluding(
+	db: &MySqlPool,
+	portfolio_id: i32,
+	industry: &str,
+) -> Result<Decimal, sqlx::Error>
 {
 	let row: (Option<Decimal>,) = sqlx::query_as(
-		"SELECT SUM(percent_allocation) FROM portfolio_allocation_industry WHERE portfolio_id = ? AND industry <> ?"
+		r#"
+			SELECT SUM(a.percent_allocation)
+			FROM portfolio_allocation_industry a
+			INNER JOIN industry i ON i.industry = a.industry
+			WHERE a.portfolio_id = ? AND a.industry <> ? AND i.sector = (SELECT sector FROM industry WHERE industry = ?)
+		"#
 	).bind(
 		portfolio_id
+	).bind(
+		industry
 	).bind(
 		industry
 	).fetch_one(
