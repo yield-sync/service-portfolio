@@ -12,6 +12,8 @@ use serde_json::{ json, Value };
 use crate::auth::ServiceUser;
 use crate::database::table_portfolio::{ self, PortfolioRow, MAX_PORTFOLIOS_PER_USER };
 use crate::database::table_position::{ self, PositionRow, MAX_POSITIONS_PER_PORTFOLIO };
+use crate::database::table_industry;
+use crate::database::table_industry_allocation::{ self, IndustryAllocationRow };
 use crate::database::table_sector;
 use crate::database::table_sector_allocation::{ self, SectorAllocationRow };
 use crate::error::{ ApiError, ApiResult, JsonBody, PathParam };
@@ -59,6 +61,12 @@ struct SectorAllocationBody
 	percent_allocation: Decimal,
 }
 
+#[derive(Deserialize)]
+struct IndustryAllocationBody
+{
+	percent_allocation: Decimal,
+}
+
 #[derive(Serialize)]
 struct SectorSummary
 {
@@ -74,6 +82,24 @@ impl SectorSummary
 	fn empty(sector: &str) -> Self
 	{
 		SectorSummary { sector: sector.to_string(), actual_percent: Decimal::ZERO, target_percent: None }
+	}
+}
+
+#[derive(Serialize)]
+struct IndustrySummary
+{
+	industry: String,
+	/// Sum of position allocations in this industry
+	actual_percent: Decimal,
+	/// Optional; null if none is set
+	target_percent: Option<Decimal>,
+}
+
+impl IndustrySummary
+{
+	fn empty(industry: &str) -> Self
+	{
+		IndustrySummary { industry: industry.to_string(), actual_percent: Decimal::ZERO, target_percent: None }
 	}
 }
 
@@ -119,6 +145,7 @@ struct PortfolioDetail
 	positions: Vec<PositionDetail>,
 	total_percent_allocation: Decimal,
 	sectors: Vec<SectorSummary>,
+	industries: Vec<IndustrySummary>,
 }
 
 
@@ -161,6 +188,9 @@ pub fn router() -> Router<AppState>
 	).route(
 		"/portfolio/:id/sector-allocation/:sector",
 		put(set_sector_allocation).delete(delete_sector_allocation)
+	).route(
+		"/portfolio/:id/industry-allocation/:industry",
+		put(set_industry_allocation).delete(delete_industry_allocation)
 	)
 }
 
@@ -204,6 +234,16 @@ async fn valid_sector(state: &AppState, sector: &str) -> ApiResult<()>
 	if !table_sector::exists(&state.db, sector).await?
 	{
 		return Err(ApiError::bad_request(format!("Unknown sector: {}", sector)));
+	}
+
+	Ok(())
+}
+
+async fn valid_industry(state: &AppState, industry: &str) -> ApiResult<()>
+{
+	if !table_industry::exists(&state.db, industry).await?
+	{
+		return Err(ApiError::bad_request(format!("Unknown industry: {}", industry)));
 	}
 
 	Ok(())
@@ -317,6 +357,11 @@ async fn read(
 
 	let targets: Vec<SectorAllocationRow> = table_sector_allocation::select_by_portfolio(&state.db, id).await?;
 
+	let industry_targets: Vec<IndustryAllocationRow> = table_industry_allocation::select_by_portfolio(
+		&state.db,
+		id,
+	).await?;
+
 	let asset_ids: Vec<i32> = rows.iter().map(|row| row.asset_id).collect();
 
 	let AssetLookups { assets, securities, cryptocurrencies } = lookup_assets(&state, &asset_ids).await?;
@@ -383,6 +428,22 @@ async fn read(
 		).target_percent = Some(target.percent_allocation);
 	}
 
+	let mut industries: BTreeMap<String, IndustrySummary> = BTreeMap::new();
+
+	for position in &positions
+	{
+		industries.entry(position.industry.clone()).or_insert_with(
+			|| IndustrySummary::empty(&position.industry)
+		).actual_percent += position.percent_allocation;
+	}
+
+	for target in industry_targets
+	{
+		industries.entry(target.industry.clone()).or_insert_with(
+			|| IndustrySummary::empty(&target.industry)
+		).target_percent = Some(target.percent_allocation);
+	}
+
 	Ok(
 		Json(
 			PortfolioDetail
@@ -391,6 +452,7 @@ async fn read(
 				total_percent_allocation: positions.iter().map(|p| p.percent_allocation).sum(),
 				positions,
 				sectors: sectors.into_values().collect(),
+				industries: industries.into_values().collect(),
 			}
 		)
 	)
@@ -587,6 +649,51 @@ async fn delete_sector_allocation(
 	if !table_sector_allocation::delete(&state.db, id, &sector).await?
 	{
 		return Err(ApiError::not_found("No target set for this sector"));
+	}
+
+	Ok(StatusCode::NO_CONTENT)
+}
+
+/// PUT /portfolio/:id/industry-allocation/:industry  (create or update)
+async fn set_industry_allocation(
+	State(state): State<AppState>,
+	ServiceUser(user_id): ServiceUser,
+	PathParam((id, industry)): PathParam<(i32, String)>,
+	JsonBody(body): JsonBody<IndustryAllocationBody>,
+) -> ApiResult<Json<IndustryAllocationRow>>
+{
+	owned(&state, user_id, id).await?;
+
+	valid_industry(&state, &industry).await?;
+
+	let percent_allocation: Decimal = valid_percent(body.percent_allocation)?;
+
+	let others: Decimal = table_industry_allocation::total_excluding(&state.db, id, &industry).await?;
+
+	if others + percent_allocation > Decimal::ONE_HUNDRED
+	{
+		return Err(
+			ApiError::bad_request(format!("Industry targets would total {}%, over 100%", others + percent_allocation))
+		);
+	}
+
+	table_industry_allocation::upsert(&state.db, id, &industry, percent_allocation).await?;
+
+	Ok(Json(IndustryAllocationRow { industry, percent_allocation }))
+}
+
+/// DELETE /portfolio/:id/industry-allocation/:industry
+async fn delete_industry_allocation(
+	State(state): State<AppState>,
+	ServiceUser(user_id): ServiceUser,
+	PathParam((id, industry)): PathParam<(i32, String)>,
+) -> ApiResult<StatusCode>
+{
+	owned(&state, user_id, id).await?;
+
+	if !table_industry_allocation::delete(&state.db, id, &industry).await?
+	{
+		return Err(ApiError::not_found("No target set for this industry"));
 	}
 
 	Ok(StatusCode::NO_CONTENT)
@@ -863,6 +970,62 @@ pub(crate) mod tests
 		);
 
 		delete_test_portfolio(&db).await;
+	}
+
+	#[tokio::test]
+	#[ignore]
+	async fn industry_targets_are_optional_and_shown_with_the_portfolio()
+	{
+		let db: MySqlPool = test_db().await;
+		let (user_id, portfolio_id, security_asset_id, _) = create_test_portfolio(&db).await;
+
+		sqlx::query("INSERT IGNORE INTO industry (industry) VALUES ('Semiconductors')").execute(&db).await.unwrap();
+
+		let (url, _) = fake_lookup_services(
+			json!([{
+				"asset_id": security_asset_id,
+				"type": "security",
+				"name": "Portfolio Route Test Corp",
+				"sector": "Technology",
+				"industry": "Semiconductors",
+				"cik": null,
+				"coingecko_id": null,
+			}]),
+			json!([]),
+			json!([]),
+		).await;
+
+		let app_state: AppState = state(&db, &url, &url, &url);
+
+		let (_, body) = get_portfolio(app_state.clone(), user_id, portfolio_id).await;
+
+		assert_eq!(body["industries"][0]["industry"], "Semiconductors", "{}", body);
+		assert!(body["industries"][0]["target_percent"].is_null());
+
+		let request = Request::builder().method("PUT").uri(
+			format!("/portfolio/{}/industry-allocation/Semiconductors", portfolio_id)
+		).header(
+			"authorization",
+			format!("Bearer {}", SERVICE_KEY),
+		).header(
+			"x-user-id",
+			user_id.to_string(),
+		).header(
+			"content-type",
+			"application/json",
+		).body(
+			Body::from(r#"{"percent_allocation":25}"#)
+		).unwrap();
+
+		let response = crate::app(app_state.clone()).oneshot(request).await.unwrap();
+
+		assert_eq!(response.status(), StatusCode::OK);
+
+		let (_, body) = get_portfolio(app_state, user_id, portfolio_id).await;
+
+		delete_test_portfolio(&db).await;
+
+		assert_eq!(body["industries"][0]["target_percent"].as_f64(), Some(25.0), "{}", body);
 	}
 
 	#[tokio::test]

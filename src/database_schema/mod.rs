@@ -6,8 +6,9 @@ use sqlx::{ ConnectOptions, Connection, MySqlPool };
 
 
 /// Tables other services own that this service's tables point at
-const REQUIRED_TABLES: [&str; 3] = [
+const REQUIRED_TABLES: [&str; 4] = [
 	"asset",
+	"industry",
 	"sector",
 	"user",
 ];

@@ -190,6 +190,25 @@ static M0003_MERGE_CRYPTO_SECTORS_INTO_DEFI: &[&str] = &[
 	"#,
 ];
 
+static M0004_INDUSTRY_TARGETS: &[&str] = &[
+	r#"
+		CREATE TABLE IF NOT EXISTS portfolio_allocation_industry (
+			portfolio_id INT NOT NULL,
+			FOREIGN KEY (portfolio_id) REFERENCES portfolio(id) ON DELETE CASCADE,
+
+			industry VARCHAR(255) NOT NULL,
+			FOREIGN KEY (industry) REFERENCES industry(industry) ON DELETE CASCADE,
+
+			percent_allocation DECIMAL(5,2) NOT NULL DEFAULT 0.00 CHECK (
+				percent_allocation BETWEEN 0.00 AND 100.00
+			),
+
+			-- Constraints
+			UNIQUE KEY unique_portfolio_industry (portfolio_id, industry)
+		);
+	"#,
+];
+
 /**
 * Numbered migrations for the tables this service owns. Each runs once and is recorded in
 * service_portfolio_schema_migration. Never edit one that has been deployed; add a new one instead.
@@ -198,4 +217,5 @@ pub static MIGRATIONS: &[(&str, &[&str])] = &[
 	("0001_initial_tables", M0001_INITIAL_TABLES),
 	("0002_watchlists", M0002_WATCHLISTS),
 	("0003_merge_crypto_sectors_into_defi", M0003_MERGE_CRYPTO_SECTORS_INTO_DEFI),
+	("0004_industry_targets", M0004_INDUSTRY_TARGETS),
 ];

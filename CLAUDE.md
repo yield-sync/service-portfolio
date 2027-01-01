@@ -1,6 +1,7 @@
 # What this service owns
 
-service-portfolio owns the `portfolio`, `portfolio_allocation_sector`, `position`, `watchlist` and `watchlist_asset`
+service-portfolio owns the `portfolio`, `portfolio_allocation_sector`, `portfolio_allocation_industry`,
+`position`, `watchlist` and `watchlist_asset`
 tables in the shared yield_sync_v1 database and the `before_insert_position` / `before_update_position` triggers. No other service creates
 or alters them.
 
@@ -29,7 +30,7 @@ tables. It may read another service's tables, but never changes them: it asks th
 | service-asset | `asset`, `sector`, `industry` |
 | service-security | `security`, `security_profile`, `security_exchange_ticker`, `security_estimated_earnings_and_revenue`, `filing`, the `filing_*` tables, `sec_filing_info`, `sec_submission_file_hash`, the `v_asset_security` / `v_security_*` / `v_stock` views |
 | service-cryptocurrency | `cryptocurrency`, `cryptocurrency_platform`, `query_cryptocurrency`, `v_asset_cryptocurrency`, the `create_cryptocurrency` procedure |
-| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `position`, its triggers, `watchlist`, `watchlist_asset` |
+| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `portfolio_allocation_industry`, `position`, its triggers, `watchlist`, `watchlist_asset` |
 | service-candle | `asset_candle`, the `v_candle_*` views |
 
 ## How the services talk
