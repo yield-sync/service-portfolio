@@ -274,6 +274,11 @@ mod tests
 		let db: MySqlPool = test_db().await;
 		let (portfolio_id, first_asset_id, _) = create_test_portfolio(&db).await;
 
+		// service-asset deletes these once they've been moved off, so put them back for this test
+		sqlx::query("INSERT IGNORE INTO sector (sector) VALUES ('Layer 1'), ('Layer 2'), ('Oracle')").execute(
+			&db
+		).await.unwrap();
+
 		sqlx::query(
 			r#"
 				INSERT INTO portfolio_allocation_sector (portfolio_id, sector, percent_allocation)
@@ -330,6 +335,8 @@ mod tests
 		).await.unwrap();
 
 		delete_test_portfolio(&db).await;
+
+		sqlx::query("DELETE FROM sector WHERE sector IN ('Layer 1', 'Layer 2', 'Oracle')").execute(&db).await.unwrap();
 
 		let expected: Vec<(String, rust_decimal::Decimal)> = vec![
 			("DeFi".to_string(), rust_decimal::Decimal::from(18)),
