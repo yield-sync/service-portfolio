@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,9 +15,6 @@ pub struct AssetPrice
 {
 	pub asset_id: i32,
 	pub price: Decimal,
-
-	/// Percent gained over each timeframe (minutes); null when there is no candle that old
-	pub changes: BTreeMap<String, Option<Decimal>>,
 }
 
 

@@ -3,12 +3,11 @@
 Owns the portfolio tables in the shared `yield_sync_v1` database:
 
 - `portfolio`, `portfolio_allocation_sector`, `portfolio_allocation_industry`, `position`
-- `watchlist`, `watchlist_asset`
 - the `before_insert_position` / `before_update_position` triggers (a portfolio's positions can't add up to more than
   100%)
 
-It also handles every portfolio and watchlist route. Clients never call it directly: server checks the user's login,
-then forwards `/api/portfolio/...` and `/api/watchlist/...` here unchanged, with the service key and the user's id.
+It also handles every portfolio route. Clients never call it directly: server checks the user's login, then forwards
+`/api/portfolio/...` here unchanged, with the service key and the user's id.
 
 ## Who owns which tables
 
@@ -21,7 +20,8 @@ tables, listed here. It can read the others, but never changes them.
 | service-asset | `asset`, `sector`, `industry` |
 | service-security | `security`, `security_profile`, `security_exchange_ticker`, `security_estimated_earnings_and_revenue`, `filing`, the `filing_*` tables, `sec_filing_info`, `sec_submission_file_hash`, and the `v_asset_security`, `v_security_*` and `v_stock` views |
 | service-cryptocurrency | `cryptocurrency`, `cryptocurrency_platform`, `query_cryptocurrency`, the `v_asset_cryptocurrency` view and the `create_cryptocurrency` procedure |
-| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `portfolio_allocation_industry`, `position` and its triggers, `watchlist`, `watchlist_asset` |
+| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `portfolio_allocation_industry`, `position` and its triggers |
+| service-watchlist | `watchlist`, `watchlist_asset` |
 | service-candle | `asset_candle` and the `v_candle_*` views |
 
 The code that actually creates each service's tables is its migrations file.
@@ -94,20 +94,6 @@ Every other route needs both headers, which server sends:
 | PUT | `/portfolio/:id/industry-allocation/:industry` | `{ percent_allocation }` | optional target as a percent of the industry's sector; each sector's industry targets can't total more than 100 |
 | DELETE | `/portfolio/:id/industry-allocation/:industry` | | 204 |
 
-### Watchlist routes
-
-Named lists of assets, with the same two headers. A user can have 10, each holding up to 100 assets.
-
-| Method | Path | Body | Returns |
-|---|---|---|---|
-| GET | `/watchlist` | | the user's watchlists. Add `?cik=`, `?coingecko_id=` or `?asset_id=` for only those holding it |
-| POST | `/watchlist` | `{ name }` | 201, the watchlist |
-| GET | `/watchlist/:id` | | the watchlist and its assets, looked up the same way as a portfolio's. Assets with candles also get `price` and `changes` (percent per timeframe, from service-candle) |
-| PUT | `/watchlist/:id` | `{ name }` | the watchlist |
-| DELETE | `/watchlist/:id` | | 204 |
-| POST | `/watchlist/:id/asset` | `{ asset_id \| cik \| coingecko_id }` | 201 `{ asset_id }` |
-| DELETE | `/watchlist/:id/asset/:asset_id` | | 204 |
-
 Adding a position asks service-asset for the asset id (`GET /asset/:id`, `/asset/security/:cik` or
 `/asset/cryptocurrency/:coingecko_id`); if service-asset is down it answers 503. Another user's portfolio answers 404,
 so its id isn't revealed. Errors are `{ "error": "<message>" }`.
@@ -125,7 +111,7 @@ See `.env.example`.
 | `APP__SERVICE_SECURITY__KEY` | yes | service-security's `APP__SERVICE_KEY` |
 | `APP__SERVICE_CRYPTOCURRENCY__URL` | yes | service-cryptocurrency, e.g. `http://service-cryptocurrency.railway.internal:8080` |
 | `APP__SERVICE_CRYPTOCURRENCY__KEY` | yes | service-cryptocurrency's `APP__SERVICE_KEY` |
-| `APP__SERVICE_CANDLE__URL` | no | service-candle, for stock prices (portfolios and watchlists) and watchlist gains |
+| `APP__SERVICE_CANDLE__URL` | no | service-candle, for stock prices |
 | `APP__SERVICE_CANDLE__KEY` | no | service-candle's `APP__SERVICE_KEY` |
 | `APP__SERVICE_KEY` | yes | Shared secret. server's `APP__SERVICE_PORTFOLIO__KEY` must be the same value |
 | `PORT` | no | Defaults to `8080` |

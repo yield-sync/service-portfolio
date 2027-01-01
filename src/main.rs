@@ -6,7 +6,6 @@ mod database;
 mod database_schema;
 mod error;
 mod route;
-mod route_watchlist;
 mod service_asset;
 mod service_candle;
 mod service_cryptocurrency;
@@ -41,7 +40,7 @@ pub struct AppState
 	pub service_asset: ServiceAsset,
 	pub service_security: ServiceSecurity,
 	pub service_cryptocurrency: ServiceCryptocurrency,
-	/// None when not configured: watchlists and portfolios then show no stock prices
+	/// None when not configured: portfolios then show no stock prices
 	pub service_candle: Option<ServiceCandle>,
 }
 
@@ -50,7 +49,7 @@ pub struct AppState
 */
 fn app(state: AppState) -> Router
 {
-	Router::new().route("/health", get(|| async { "ok" })).merge(route::router()).merge(route_watchlist::router()).with_state(state)
+	Router::new().route("/health", get(|| async { "ok" })).merge(route::router()).with_state(state)
 }
 
 #[tokio::main]
@@ -106,7 +105,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 		(Ok(url), Ok(key)) => Some(ServiceCandle::new(&url, key.trim())?),
 		_ =>
 		{
-			eprintln!("APP__SERVICE_CANDLE__URL / KEY not set: watchlists and portfolios will show no stock prices");
+			eprintln!("APP__SERVICE_CANDLE__URL / KEY not set: portfolios will show no stock prices");
 
 			None
 		}

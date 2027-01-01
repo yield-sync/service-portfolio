@@ -167,7 +167,7 @@ struct PortfolioDetail
 
 
 /// What the other services know about a set of assets
-pub(crate) struct AssetLookups
+struct AssetLookups
 {
 	pub assets: HashMap<i32, AssetDetail>,
 	/// By CIK
@@ -212,7 +212,7 @@ pub fn router() -> Router<AppState>
 }
 
 
-pub(crate) fn valid_name(kind: &str, name: &str) -> ApiResult<String>
+fn valid_name(kind: &str, name: &str) -> ApiResult<String>
 {
 	let name: String = name.trim().to_string();
 
@@ -267,7 +267,7 @@ async fn valid_industry(state: &AppState, industry: &str) -> ApiResult<()>
 }
 
 /// The asset id named by exactly one of asset_id / cik / coingecko_id
-pub(crate) async fn find_asset_id(
+async fn find_asset_id(
 	state: &AppState,
 	asset_id: Option<i32>,
 	cik: Option<&str>,
@@ -298,7 +298,7 @@ pub(crate) async fn find_asset_id(
 }
 
 /// One batch call to each service: service-asset first, then the other two at the same time
-pub(crate) async fn lookup_assets(state: &AppState, asset_ids: &[i32]) -> ApiResult<AssetLookups>
+async fn lookup_assets(state: &AppState, asset_ids: &[i32]) -> ApiResult<AssetLookups>
 {
 	let assets: Vec<AssetDetail> = state.service_asset.assets(asset_ids).await?;
 
@@ -819,7 +819,7 @@ async fn delete_industry_allocation(
 * tables. Run with: cargo test -- --ignored --test-threads=1
 */
 #[cfg(test)]
-pub(crate) mod tests
+mod tests
 {
 	use std::env;
 	use std::sync::{ Arc, Mutex };
@@ -833,23 +833,22 @@ pub(crate) mod tests
 	use tower::ServiceExt;
 
 	use super::*;
-	use crate::route_watchlist::tests::fake_candles;
 	use crate::service_candle::ServiceCandle;
 	use crate::service_asset::ServiceAsset;
 	use crate::service_cryptocurrency::ServiceCryptocurrency;
 	use crate::service_security::ServiceSecurity;
 
 
-	pub(crate) const SERVICE_KEY: &str = "test-service-key";
+	const SERVICE_KEY: &str = "test-service-key";
 	const LOOKUP_KEY: &str = "lookup-key";
 
-	pub(crate) type Requests = Arc<Mutex<Vec<(String, Value)>>>;
+	type Requests = Arc<Mutex<Vec<(String, Value)>>>;
 
 	/**
 	* A stand-in for service-asset, service-security and service-cryptocurrency on a random port. Records every batch
 	* request (path and body) and answers with the given asset, security and cryptocurrency rows.
 	*/
-	pub(crate) async fn fake_lookup_services(assets: Value, securities: Value, cryptocurrencies: Value) -> (String, Requests)
+	async fn fake_lookup_services(assets: Value, securities: Value, cryptocurrencies: Value) -> (String, Requests)
 	{
 		let requests: Requests = Arc::new(Mutex::new(Vec::new()));
 
@@ -888,7 +887,7 @@ pub(crate) mod tests
 		(url, requests)
 	}
 
-	pub(crate) fn state(db: &MySqlPool, asset_url: &str, security_url: &str, cryptocurrency_url: &str) -> AppState
+	fn state(db: &MySqlPool, asset_url: &str, security_url: &str, cryptocurrency_url: &str) -> AppState
 	{
 		AppState
 		{
@@ -899,6 +898,30 @@ pub(crate) mod tests
 			service_cryptocurrency: ServiceCryptocurrency::new(cryptocurrency_url, LOOKUP_KEY).unwrap(),
 			service_candle: None,
 		}
+	}
+
+	/**
+	* A service-candle that prices one asset. Returns its URL.
+	*/
+	async fn fake_candles(asset_id: u64) -> String
+	{
+		let app: Router = Router::new().route(
+			"/candles/changes",
+			post(
+				move || async move
+				{
+					Json(json!([{ "asset_id": asset_id, "price": 201.5, "changes": { "1": 0.5, "1440": null } }]))
+				}
+			),
+		);
+
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+
+		let url: String = format!("http://{}", listener.local_addr().unwrap());
+
+		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+		url
 	}
 
 	async fn get_portfolio(state: AppState, user_id: u64, portfolio_id: u64) -> (StatusCode, Value)
@@ -989,7 +1012,7 @@ pub(crate) mod tests
 		sqlx::query("DELETE FROM asset WHERE name LIKE 'Portfolio Route Test%'").execute(db).await.unwrap();
 	}
 
-	pub(crate) async fn test_db() -> MySqlPool
+	async fn test_db() -> MySqlPool
 	{
 		dotenv().ok();
 
