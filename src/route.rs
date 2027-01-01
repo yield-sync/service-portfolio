@@ -838,7 +838,7 @@ pub(crate) mod tests
 		let cryptocurrency_asset_id: u64 = sqlx::query(
 			r#"
 				INSERT INTO asset (name, type, sector, industry)
-				VALUES ('Portfolio Route Test Coin', 'cryptocurrency', 'Layer 1', 'Other')
+				VALUES ('Portfolio Route Test Coin', 'cryptocurrency', 'DeFi', 'Other')
 			"#
 		).execute(
 			db
@@ -906,7 +906,7 @@ pub(crate) mod tests
 					"asset_id": cryptocurrency_asset_id,
 					"type": "cryptocurrency",
 					"name": "Portfolio Route Test Coin",
-					"sector": "Layer 1",
+					"sector": "DeFi",
 					"industry": "Other",
 					"cik": null,
 					"coingecko_id": "route-test-coin",
@@ -954,7 +954,7 @@ pub(crate) mod tests
 
 		assert_eq!(cryptocurrency["asset_id"].as_u64(), Some(cryptocurrency_asset_id));
 		assert_eq!(cryptocurrency["type"], "cryptocurrency");
-		assert_eq!(cryptocurrency["effective_sector"], "Layer 1");
+		assert_eq!(cryptocurrency["effective_sector"], "DeFi");
 		assert_eq!(cryptocurrency["coingecko_id"], "route-test-coin");
 		assert_eq!(cryptocurrency["symbol"], "rtc");
 		assert!(cryptocurrency["price"].is_null());
@@ -964,8 +964,8 @@ pub(crate) mod tests
 		assert_eq!(
 			body["sectors"],
 			json!([
+				{ "sector": "DeFi", "actual_percent": 30.0, "target_percent": null },
 				{ "sector": "Energy", "actual_percent": 60.0, "target_percent": null },
-				{ "sector": "Layer 1", "actual_percent": 30.0, "target_percent": null },
 			]),
 		);
 
