@@ -17,6 +17,7 @@ pub struct PositionRow
 	pub balance: Decimal,
 	pub percent_allocation: Decimal,
 	pub sector_override: Option<String>,
+	pub industry_override: Option<String>,
 	pub created: Option<NaiveDateTime>,
 }
 
@@ -30,6 +31,7 @@ pub async fn select_by_portfolio(db: &MySqlPool, portfolio_id: i32) -> Result<Ve
 				balance,
 				percent_allocation,
 				sector_override,
+				industry_override,
 				created
 			FROM `position`
 			WHERE portfolio_id = ?
@@ -101,7 +103,7 @@ pub async fn insert(
 }
 
 /**
-* Partial update. `sector_override`: None = keep, Some(None) = clear, Some(Some(x)) = set.
+* Partial update. `sector_override` and `industry_override`: None = keep, Some(None) = clear, Some(Some(x)) = set.
 */
 pub async fn update(
 	db: &MySqlPool,
@@ -110,6 +112,7 @@ pub async fn update(
 	percent_allocation: Option<Decimal>,
 	balance: Option<Decimal>,
 	sector_override: Option<Option<&str>>,
+	industry_override: Option<Option<&str>>,
 ) -> Result<(), sqlx::Error>
 {
 	sqlx::query(
@@ -118,7 +121,8 @@ pub async fn update(
 			SET
 				percent_allocation = COALESCE(?, percent_allocation),
 				balance = COALESCE(?, balance),
-				sector_override = IF(?, ?, sector_override)
+				sector_override = IF(?, ?, sector_override),
+				industry_override = IF(?, ?, industry_override)
 			WHERE portfolio_id = ? AND id = ?
 		"#
 	).bind(
@@ -129,6 +133,10 @@ pub async fn update(
 		sector_override.is_some()
 	).bind(
 		sector_override.flatten()
+	).bind(
+		industry_override.is_some()
+	).bind(
+		industry_override.flatten()
 	).bind(
 		portfolio_id
 	).bind(

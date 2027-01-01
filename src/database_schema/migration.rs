@@ -209,6 +209,16 @@ static M0004_INDUSTRY_TARGETS: &[&str] = &[
 	"#,
 ];
 
+static M0005_INDUSTRY_OVERRIDE: &[&str] = &[
+	r#"
+		ALTER TABLE `position`
+			ADD COLUMN industry_override VARCHAR(255) DEFAULT NULL,
+			ADD CONSTRAINT position_industry_override FOREIGN KEY (industry_override) REFERENCES industry(industry)
+				ON DELETE SET NULL
+		;
+	"#,
+];
+
 /**
 * Numbered migrations for the tables this service owns. Each runs once and is recorded in
 * service_portfolio_schema_migration. Never edit one that has been deployed; add a new one instead.
@@ -218,4 +228,5 @@ pub static MIGRATIONS: &[(&str, &[&str])] = &[
 	("0002_watchlists", M0002_WATCHLISTS),
 	("0003_merge_crypto_sectors_into_defi", M0003_MERGE_CRYPTO_SECTORS_INTO_DEFI),
 	("0004_industry_targets", M0004_INDUSTRY_TARGETS),
+	("0005_industry_override", M0005_INDUSTRY_OVERRIDE),
 ];
