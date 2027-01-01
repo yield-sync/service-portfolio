@@ -1,7 +1,7 @@
 # What this service owns
 
 service-portfolio owns the `portfolio`, `portfolio_allocation_sector`, `portfolio_allocation_industry`,
-`position`, `watchlist` and `watchlist_asset`
+`position`
 tables in the shared yield_sync_v1 database and the `before_insert_position` / `before_update_position` triggers. No other service creates
 or alters them.
 
@@ -15,7 +15,7 @@ or alters them.
   service-cryptocurrency (`src/service_*.rs`), one batch call each. Never read their tables to fill them in.
 - Always write the table name as `` `position` `` (with backticks): `POSITION` is also a SQL function, and MariaDB
   rejects the bare name in some statements.
-- The portfolio routes (`src/route.rs`) and watchlist routes (`src/route_watchlist.rs`) only trust `X-User-Id` after the service key check in `src/auth.rs`. Keep
+- The portfolio routes (`src/route.rs`) only trust `X-User-Id` after the service key check in `src/auth.rs`. Keep
   every route except `/health` behind `ServiceUser`.
 - These tables point at tables other services own (`user`, `asset`, `sector`). Never change those from here.
 
@@ -30,7 +30,8 @@ tables. It may read another service's tables, but never changes them: it asks th
 | service-asset | `asset`, `sector`, `industry` |
 | service-security | `security`, `security_profile`, `security_exchange_ticker`, `security_estimated_earnings_and_revenue`, `filing`, the `filing_*` tables, `sec_filing_info`, `sec_submission_file_hash`, the `v_asset_security` / `v_security_*` / `v_stock` views |
 | service-cryptocurrency | `cryptocurrency`, `cryptocurrency_platform`, `query_cryptocurrency`, `v_asset_cryptocurrency`, the `create_cryptocurrency` procedure |
-| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `portfolio_allocation_industry`, `position`, its triggers, `watchlist`, `watchlist_asset` |
+| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `portfolio_allocation_industry`, `position`, its triggers |
+| service-watchlist | `watchlist`, `watchlist_asset` |
 | service-candle | `asset_candle`, the `v_candle_*` views |
 
 ## How the services talk
@@ -45,13 +46,14 @@ tables. It may read another service's tables, but never changes them: it asks th
   (`src/service_asset.rs`) to find a new position's asset id. It never reads `asset`, `security` or
   `cryptocurrency` to look one up.
 - server → service-portfolio: server checks the user's login, then forwards every `/api/portfolio/...` request to
-  service-portfolio `/portfolio/...` (and `/api/watchlist/...` to `/watchlist/...`) unchanged, with `Authorization: Bearer <key>` (service-portfolio's
+  service-portfolio `/portfolio/...` unchanged, with `Authorization: Bearer <key>` (service-portfolio's
   `APP__SERVICE_KEY`) and `X-User-Id`.
+- server → service-watchlist: the same for `/api/watchlist/...`, with service-watchlist's `APP__SERVICE_KEY`.
 - service-portfolio → service-asset `POST /asset/batch`, then service-security `POST /security/batch` (CIKs) and
   service-cryptocurrency `POST /cryptocurrency/batch` (CoinGecko ids) at the same time, to show a portfolio. One call
   each, never one per position. It never reads the `asset`, `security` or `cryptocurrency` tables.
-- service-portfolio → service-candle `POST /candles/changes` for a watchlist's prices and percent gains
-  (`src/service_candle.rs`). Optional: without it, or if it fails, the watchlist loads without prices. It never reads
+- service-portfolio → service-candle `POST /candles/changes` for stock prices
+  (`src/service_candle.rs`). Optional: without it, or if it fails, the portfolio loads without stock prices. It never reads
   `asset_candle`.
 - Calls to service-security and service-cryptocurrency send `Authorization: Bearer <key>`, matching that service's
   `APP__SERVICE_KEY`.
