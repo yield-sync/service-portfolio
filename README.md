@@ -2,7 +2,7 @@
 
 Owns the portfolio tables in the shared `yield_sync_v1` database:
 
-- `portfolio`, `portfolio_allocation_sector`, `position`
+- `portfolio`, `portfolio_allocation_sector`, `portfolio_allocation_industry`, `position`
 - `watchlist`, `watchlist_asset`
 - the `before_insert_position` / `before_update_position` triggers (a portfolio's positions can't add up to more than
   100%)
@@ -21,7 +21,7 @@ tables, listed here. It can read the others, but never changes them.
 | service-asset | `asset`, `sector`, `industry` |
 | service-security | `security`, `security_profile`, `security_exchange_ticker`, `security_estimated_earnings_and_revenue`, `filing`, the `filing_*` tables, `sec_filing_info`, `sec_submission_file_hash`, and the `v_asset_security`, `v_security_*` and `v_stock` views |
 | service-cryptocurrency | `cryptocurrency`, `cryptocurrency_platform`, `query_cryptocurrency`, the `v_asset_cryptocurrency` view and the `create_cryptocurrency` procedure |
-| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `position` and its triggers, `watchlist`, `watchlist_asset` |
+| service-portfolio | `portfolio`, `portfolio_allocation_sector`, `portfolio_allocation_industry`, `position` and its triggers, `watchlist`, `watchlist_asset` |
 | service-candle | `asset_candle` and the `v_candle_*` views |
 
 The code that actually creates each service's tables is its migrations file.
@@ -91,6 +91,8 @@ Every other route needs both headers, which server sends:
 | GET | `/portfolio/:id/sector-allocation` | | `[{ sector, percent_allocation }]` |
 | PUT | `/portfolio/:id/sector-allocation/:sector` | `{ percent_allocation }` | creates or updates the target; targets can't total more than 100 |
 | DELETE | `/portfolio/:id/sector-allocation/:sector` | | 204 |
+| PUT | `/portfolio/:id/industry-allocation/:industry` | `{ percent_allocation }` | optional target per industry; targets can't total more than 100 |
+| DELETE | `/portfolio/:id/industry-allocation/:industry` | | 204 |
 
 ### Watchlist routes
 
