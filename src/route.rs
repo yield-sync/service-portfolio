@@ -89,17 +89,25 @@ impl SectorSummary
 struct IndustrySummary
 {
 	industry: String,
-	/// Sum of position allocations in this industry
+	/// The sector this industry belongs to
+	sector: String,
+	/// This industry's share of its sector's positions, 0 to 100
 	actual_percent: Decimal,
-	/// Optional; null if none is set
+	/// Share of the sector to aim for. Optional; null if none is set
 	target_percent: Option<Decimal>,
 }
 
 impl IndustrySummary
 {
-	fn empty(industry: &str) -> Self
+	fn empty(industry: &str, sector: &str) -> Self
 	{
-		IndustrySummary { industry: industry.to_string(), actual_percent: Decimal::ZERO, target_percent: None }
+		IndustrySummary
+		{
+			industry: industry.to_string(),
+			sector: sector.to_string(),
+			actual_percent: Decimal::ZERO,
+			target_percent: None,
+		}
 	}
 }
 
@@ -428,19 +436,41 @@ async fn read(
 		).target_percent = Some(target.percent_allocation);
 	}
 
+	let industry_sectors: HashMap<String, String> = table_industry::sectors(&state.db).await?;
+
 	let mut industries: BTreeMap<String, IndustrySummary> = BTreeMap::new();
 
 	for position in &positions
 	{
+		let sector: &String = match industry_sectors.get(&position.industry)
+		{
+			// A position overridden into another sector doesn't count towards its asset's industry
+			Some(sector) if *sector == position.effective_sector => sector,
+			_ => continue,
+		};
+
 		industries.entry(position.industry.clone()).or_insert_with(
-			|| IndustrySummary::empty(&position.industry)
+			|| IndustrySummary::empty(&position.industry, sector)
 		).actual_percent += position.percent_allocation;
+	}
+
+	// From percent of the portfolio to percent of the industry's sector
+	for industry in industries.values_mut()
+	{
+		let sector_percent: Decimal = sectors[&industry.sector].actual_percent;
+
+		if !sector_percent.is_zero()
+		{
+			industry.actual_percent = (industry.actual_percent * Decimal::ONE_HUNDRED / sector_percent).round_dp(2);
+		}
 	}
 
 	for target in industry_targets
 	{
+		let sector: &str = industry_sectors.get(&target.industry).map_or("Other", String::as_str);
+
 		industries.entry(target.industry.clone()).or_insert_with(
-			|| IndustrySummary::empty(&target.industry)
+			|| IndustrySummary::empty(&target.industry, sector)
 		).target_percent = Some(target.percent_allocation);
 	}
 
@@ -668,12 +698,18 @@ async fn set_industry_allocation(
 
 	let percent_allocation: Decimal = valid_percent(body.percent_allocation)?;
 
-	let others: Decimal = table_industry_allocation::total_excluding(&state.db, id, &industry).await?;
+	let others: Decimal = table_industry_allocation::total_for_sector_excluding(
+		&state.db,
+		id,
+		&industry,
+	).await?;
 
 	if others + percent_allocation > Decimal::ONE_HUNDRED
 	{
 		return Err(
-			ApiError::bad_request(format!("Industry targets would total {}%, over 100%", others + percent_allocation))
+			ApiError::bad_request(
+				format!("Industry targets in this sector would total {}%, over 100%", others + percent_allocation)
+			)
 		);
 	}
 
@@ -979,15 +1015,13 @@ pub(crate) mod tests
 		let db: MySqlPool = test_db().await;
 		let (user_id, portfolio_id, security_asset_id, _) = create_test_portfolio(&db).await;
 
-		sqlx::query("INSERT IGNORE INTO industry (industry) VALUES ('Semiconductors')").execute(&db).await.unwrap();
-
 		let (url, _) = fake_lookup_services(
 			json!([{
 				"asset_id": security_asset_id,
 				"type": "security",
 				"name": "Portfolio Route Test Corp",
 				"sector": "Technology",
-				"industry": "Semiconductors",
+				"industry": "Oil & Gas Drilling",
 				"cik": null,
 				"coingecko_id": null,
 			}]),
@@ -999,11 +1033,11 @@ pub(crate) mod tests
 
 		let (_, body) = get_portfolio(app_state.clone(), user_id, portfolio_id).await;
 
-		assert_eq!(body["industries"][0]["industry"], "Semiconductors", "{}", body);
+		assert_eq!(body["industries"][0]["industry"], "Oil & Gas Drilling", "{}", body);
 		assert!(body["industries"][0]["target_percent"].is_null());
 
 		let request = Request::builder().method("PUT").uri(
-			format!("/portfolio/{}/industry-allocation/Semiconductors", portfolio_id)
+			format!("/portfolio/{}/industry-allocation/Oil%20%26%20Gas%20Drilling", portfolio_id)
 		).header(
 			"authorization",
 			format!("Bearer {}", SERVICE_KEY),
@@ -1026,6 +1060,92 @@ pub(crate) mod tests
 		delete_test_portfolio(&db).await;
 
 		assert_eq!(body["industries"][0]["target_percent"].as_f64(), Some(25.0), "{}", body);
+	}
+
+	async fn put_industry_target(
+		app_state: AppState,
+		user_id: u64,
+		portfolio_id: u64,
+		industry: &str,
+		percent: u32,
+	) -> StatusCode
+	{
+		let request = Request::builder().method("PUT").uri(
+			format!("/portfolio/{}/industry-allocation/{}", portfolio_id, industry.replace(' ', "%20").replace('&', "%26"))
+		).header(
+			"authorization",
+			format!("Bearer {}", SERVICE_KEY),
+		).header(
+			"x-user-id",
+			user_id.to_string(),
+		).header(
+			"content-type",
+			"application/json",
+		).body(
+			Body::from(format!(r#"{{"percent_allocation":{}}}"#, percent))
+		).unwrap();
+
+		crate::app(app_state).oneshot(request).await.unwrap().status()
+	}
+
+	#[tokio::test]
+	#[ignore]
+	async fn industry_targets_and_shares_are_per_sector()
+	{
+		let db: MySqlPool = test_db().await;
+		let (user_id, portfolio_id, security_asset_id, cryptocurrency_asset_id) = create_test_portfolio(&db).await;
+
+		let (url, _) = fake_lookup_services(
+			json!([
+				{
+					"asset_id": security_asset_id,
+					"type": "security",
+					"name": "Portfolio Route Test Corp",
+					"sector": "Technology",
+					"industry": "Semiconductors",
+					"cik": null,
+					"coingecko_id": null,
+				},
+				{
+					"asset_id": cryptocurrency_asset_id,
+					"type": "cryptocurrency",
+					"name": "Portfolio Route Test Coin",
+					"sector": "DeFi",
+					"industry": "Layer 1",
+					"cik": null,
+					"coingecko_id": null,
+				},
+			]),
+			json!([]),
+			json!([]),
+		).await;
+
+		let app_state: AppState = state(&db, &url, &url, &url);
+
+		// Each sector has its own 100%
+		for (industry, percent) in [("Layer 1", 50), ("Layer 2", 50), ("Aerospace & Defense", 100)]
+		{
+			let status = put_industry_target(app_state.clone(), user_id, portfolio_id, industry, percent).await;
+
+			assert_eq!(status, StatusCode::OK, "{}", industry);
+		}
+
+		let over = put_industry_target(app_state.clone(), user_id, portfolio_id, "Oracle", 1).await;
+
+		let (_, body) = get_portfolio(app_state, user_id, portfolio_id).await;
+
+		delete_test_portfolio(&db).await;
+
+		assert_eq!(over, StatusCode::BAD_REQUEST);
+
+		let layer_1 = body["industries"].as_array().unwrap().iter().find(|i| i["industry"] == "Layer 1").unwrap();
+
+		// The coin is 30% of the portfolio and all of the DeFi sector
+		assert_eq!(layer_1["sector"], "DeFi", "{}", body);
+		assert_eq!(layer_1["actual_percent"].as_f64(), Some(100.0), "{}", body);
+
+		// Overridden into Energy, so the stock no longer counts as Semiconductors
+		assert!(!body["industries"].as_array().unwrap().iter().any(|i| i["industry"] == "Semiconductors"), "{}", body);
 	}
 
 	#[tokio::test]
