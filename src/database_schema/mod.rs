@@ -268,6 +268,79 @@ mod tests
 
 	#[tokio::test]
 	#[ignore]
+	async fn crypto_targets_and_overrides_move_to_defi()
+	{
+		let db: MySqlPool = test_db().await;
+		let (portfolio_id, first_asset_id, _) = create_test_portfolio(&db).await;
+
+		sqlx::query(
+			r#"
+				INSERT INTO portfolio_allocation_sector (portfolio_id, sector, percent_allocation)
+				VALUES (?, 'Layer 1', 10), (?, 'Oracle', 5), (?, 'DeFi', 3), (?, 'Technology', 20)
+			"#
+		).bind(
+			portfolio_id
+		).bind(
+			portfolio_id
+		).bind(
+			portfolio_id
+		).bind(
+			portfolio_id
+		).execute(
+			&db
+		).await.unwrap();
+
+		sqlx::query("INSERT INTO `position` (asset_id, portfolio_id, sector_override) VALUES (?, ?, 'Layer 2')").bind(
+			first_asset_id
+		).bind(
+			portfolio_id
+		).execute(
+			&db
+		).await.unwrap();
+
+		let (_, statements) = migration::MIGRATIONS.iter().find(
+			|(name, _)| *name == "0003_merge_crypto_sectors_into_defi"
+		).unwrap();
+
+		for statement in statements.iter()
+		{
+			sqlx::raw_sql(statement).execute(&db).await.unwrap();
+		}
+
+		let targets: Vec<(String, rust_decimal::Decimal)> = sqlx::query_as(
+			r#"
+				SELECT sector, percent_allocation
+				FROM portfolio_allocation_sector
+				WHERE portfolio_id = ?
+				ORDER BY sector
+			"#
+		).bind(
+			portfolio_id
+		).fetch_all(
+			&db
+		).await.unwrap();
+
+		let (sector_override,): (String,) = sqlx::query_as(
+			"SELECT sector_override FROM `position` WHERE portfolio_id = ?"
+		).bind(
+			portfolio_id
+		).fetch_one(
+			&db
+		).await.unwrap();
+
+		delete_test_portfolio(&db).await;
+
+		let expected: Vec<(String, rust_decimal::Decimal)> = vec![
+			("DeFi".to_string(), rust_decimal::Decimal::from(18)),
+			("Technology".to_string(), rust_decimal::Decimal::from(20)),
+		];
+
+		assert_eq!(targets, expected);
+		assert_eq!(sector_override, "DeFi");
+	}
+
+	#[tokio::test]
+	#[ignore]
 	async fn create_database_creates_a_missing_database()
 	{
 		dotenvy::dotenv().ok();
