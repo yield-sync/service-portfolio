@@ -53,6 +53,9 @@ struct PositionUpdate
 	/// Absent = keep, null = clear, string = set
 	#[serde(default, deserialize_with = "double_option")]
 	sector_override: Option<Option<String>>,
+	/// Same. The industry also decides the sector, so a position has this or `sector_override`, never both
+	#[serde(default, deserialize_with = "double_option")]
+	industry_override: Option<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +74,7 @@ struct IndustryAllocationBody
 struct SectorSummary
 {
 	sector: String,
-	/// Sum of position allocations in this sector (sector_override wins over the asset's sector)
+	/// Sum of position allocations in this sector (overrides win over the asset's sector)
 	actual_percent: Decimal,
 	/// Target from the portfolio's sector allocations; null if none is set
 	target_percent: Option<Decimal>,
@@ -123,6 +126,7 @@ struct PositionDetail
 	balance: Decimal,
 	percent_allocation: Decimal,
 	sector_override: Option<String>,
+	industry_override: Option<String>,
 	#[serde(serialize_with = "crate::util::time::ser_utc_option")]
 	created: Option<NaiveDateTime>,
 
@@ -131,8 +135,10 @@ struct PositionDetail
 	name: String,
 	sector: String,
 	industry: String,
-	/// sector_override if set, otherwise the asset's sector
+	/// The industry override's sector, else sector_override, else the asset's sector
 	effective_sector: String,
+	/// industry_override if set, otherwise the asset's industry
+	effective_industry: String,
 
 	/// Security only
 	cik: Option<String>,
@@ -374,6 +380,8 @@ async fn read(
 
 	let AssetLookups { assets, securities, cryptocurrencies } = lookup_assets(&state, &asset_ids).await?;
 
+	let industry_sectors: HashMap<String, String> = table_industry::sectors(&state.db).await?;
+
 	let mut positions: Vec<PositionDetail> = Vec::with_capacity(rows.len());
 
 	for row in rows
@@ -402,8 +410,16 @@ async fn read(
 				asset_id: row.asset_id,
 				balance: row.balance,
 				percent_allocation: row.percent_allocation,
-				effective_sector: row.sector_override.clone().unwrap_or_else(|| asset.sector.clone()),
+				effective_sector: row.industry_override.as_ref().and_then(
+					|industry| industry_sectors.get(industry)
+				).or(
+					row.sector_override.as_ref()
+				).unwrap_or(
+					&asset.sector
+				).clone(),
+				effective_industry: row.industry_override.clone().unwrap_or_else(|| asset.industry.clone()),
 				sector_override: row.sector_override,
+				industry_override: row.industry_override,
 				created: row.created,
 				asset_type: asset.asset_type.clone(),
 				name: asset.name.clone(),
@@ -436,21 +452,19 @@ async fn read(
 		).target_percent = Some(target.percent_allocation);
 	}
 
-	let industry_sectors: HashMap<String, String> = table_industry::sectors(&state.db).await?;
-
 	let mut industries: BTreeMap<String, IndustrySummary> = BTreeMap::new();
 
 	for position in &positions
 	{
-		let sector: &String = match industry_sectors.get(&position.industry)
+		let sector: &String = match industry_sectors.get(&position.effective_industry)
 		{
-			// A position overridden into another sector doesn't count towards its asset's industry
+			// A position whose sector was overridden doesn't count towards its asset's industry in another sector
 			Some(sector) if *sector == position.effective_sector => sector,
 			_ => continue,
 		};
 
-		industries.entry(position.industry.clone()).or_insert_with(
-			|| IndustrySummary::empty(&position.industry, sector)
+		industries.entry(position.effective_industry.clone()).or_insert_with(
+			|| IndustrySummary::empty(&position.effective_industry, sector)
 		).actual_percent += position.percent_allocation;
 	}
 
@@ -593,9 +607,33 @@ async fn update_position(
 		valid_sector(&state, sector).await?;
 	}
 
-	if percent_allocation.is_none() && balance.is_none() && body.sector_override.is_none()
+	if let Some(Some(industry)) = &body.industry_override
 	{
-		return Err(ApiError::bad_request("Nothing to update: provide percent_allocation, balance, or sector_override"));
+		valid_industry(&state, industry).await?;
+	}
+
+	let mut sector_override: Option<Option<&str>> = body.sector_override.as_ref().map(|o| o.as_deref());
+	let mut industry_override: Option<Option<&str>> = body.industry_override.as_ref().map(|o| o.as_deref());
+
+	if percent_allocation.is_none() && balance.is_none() && sector_override.is_none() && industry_override.is_none()
+	{
+		return Err(
+			ApiError::bad_request(
+				"Nothing to update: provide percent_allocation, balance, sector_override or industry_override"
+			)
+		);
+	}
+
+	// Setting one override clears the other
+	match (sector_override, industry_override)
+	{
+		(Some(Some(_)), Some(Some(_))) =>
+		{
+			return Err(ApiError::bad_request("Set sector_override or industry_override, not both"));
+		}
+		(Some(Some(_)), _) => industry_override = Some(None),
+		(_, Some(Some(_))) => sector_override = Some(None),
+		_ => {}
 	}
 
 	table_position::update(
@@ -604,7 +642,8 @@ async fn update_position(
 		position_id,
 		percent_allocation,
 		balance,
-		body.sector_override.as_ref().map(|o| o.as_deref()),
+		sector_override,
+		industry_override,
 	).await?;
 
 	Ok(Json(json!({ "message": "Position updated" })))
@@ -1146,6 +1185,97 @@ pub(crate) mod tests
 
 		// Overridden into Energy, so the stock no longer counts as Semiconductors
 		assert!(!body["industries"].as_array().unwrap().iter().any(|i| i["industry"] == "Semiconductors"), "{}", body);
+	}
+
+	async fn put_position(app_state: AppState, user_id: u64, path: &str, body: &str) -> StatusCode
+	{
+		let request = Request::builder().method("PUT").uri(path).header(
+			"authorization",
+			format!("Bearer {}", SERVICE_KEY),
+		).header(
+			"x-user-id",
+			user_id.to_string(),
+		).header(
+			"content-type",
+			"application/json",
+		).body(
+			Body::from(body.to_string())
+		).unwrap();
+
+		crate::app(app_state).oneshot(request).await.unwrap().status()
+	}
+
+	#[tokio::test]
+	#[ignore]
+	async fn an_industry_override_moves_a_position_to_that_industry_and_sector()
+	{
+		let db: MySqlPool = test_db().await;
+		let (user_id, portfolio_id, security_asset_id, _) = create_test_portfolio(&db).await;
+
+		let (url, _) = fake_lookup_services(
+			json!([{
+				"asset_id": security_asset_id,
+				"type": "security",
+				"name": "Portfolio Route Test Corp",
+				"sector": "Technology",
+				"industry": "Semiconductors",
+				"cik": null,
+				"coingecko_id": null,
+			}]),
+			json!([]),
+			json!([]),
+		).await;
+
+		let app_state: AppState = state(&db, &url, &url, &url);
+
+		let (position_id,): (i32,) = sqlx::query_as(
+			"SELECT id FROM `position` WHERE portfolio_id = ? AND asset_id = ?"
+		).bind(
+			portfolio_id
+		).bind(
+			security_asset_id
+		).fetch_one(
+			&db
+		).await.unwrap();
+
+		let path: String = format!("/portfolio/{}/position/{}", portfolio_id, position_id);
+
+		let both = put_position(
+			app_state.clone(),
+			user_id,
+			&path,
+			r#"{"sector_override":"Energy","industry_override":"Aerospace & Defense"}"#,
+		).await;
+
+		let set = put_position(
+			app_state.clone(),
+			user_id,
+			&path,
+			r#"{"industry_override":"Aerospace & Defense"}"#,
+		).await;
+
+		let (_, body) = get_portfolio(app_state.clone(), user_id, portfolio_id).await;
+
+		// The test position starts with an Energy sector override, which the industry override replaced
+		let position = body["positions"][0].clone();
+
+		let cleared_by_sector = put_position(app_state.clone(), user_id, &path, r#"{"sector_override":"Energy"}"#).await;
+
+		let (_, after) = get_portfolio(app_state, user_id, portfolio_id).await;
+
+		delete_test_portfolio(&db).await;
+
+		assert_eq!(both, StatusCode::BAD_REQUEST);
+		assert_eq!(set, StatusCode::OK);
+		assert_eq!(position["effective_industry"], "Aerospace & Defense", "{}", body);
+		assert_eq!(position["effective_sector"], "Industrials", "{}", body);
+		assert!(position["sector_override"].is_null(), "{}", body);
+		assert_eq!(body["industries"][0]["industry"], "Aerospace & Defense", "{}", body);
+		assert_eq!(body["industries"][0]["actual_percent"].as_f64(), Some(100.0), "{}", body);
+
+		assert_eq!(cleared_by_sector, StatusCode::OK);
+		assert!(after["positions"][0]["industry_override"].is_null(), "{}", after);
+		assert_eq!(after["positions"][0]["effective_sector"], "Energy", "{}", after);
 	}
 
 	#[tokio::test]

@@ -86,7 +86,7 @@ Every other route needs both headers, which server sends:
 | PUT | `/portfolio/:id` | `{ name }` | the portfolio |
 | DELETE | `/portfolio/:id` | | 204 |
 | POST | `/portfolio/:id/position` | `{ asset_id \| cik \| coingecko_id, percent_allocation, balance, sector_override? }` | 201 `{ id, asset_id }` (max 150) |
-| PUT | `/portfolio/:id/position/:position_id` | any of `{ percent_allocation, balance, sector_override }` | 200. `sector_override: null` clears it |
+| PUT | `/portfolio/:id/position/:position_id` | any of `{ percent_allocation, balance, sector_override, industry_override }` | 200. `null` clears an override. An industry override also decides the sector, so setting one override clears the other |
 | DELETE | `/portfolio/:id/position/:position_id` | | 204 |
 | GET | `/portfolio/:id/sector-allocation` | | `[{ sector, percent_allocation }]` |
 | PUT | `/portfolio/:id/sector-allocation/:sector` | `{ percent_allocation }` | creates or updates the target; targets can't total more than 100 |
