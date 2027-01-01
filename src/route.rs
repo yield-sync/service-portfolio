@@ -18,6 +18,7 @@ use crate::database::table_sector;
 use crate::database::table_sector_allocation::{ self, SectorAllocationRow };
 use crate::error::{ ApiError, ApiResult, JsonBody, PathParam };
 use crate::service_asset::AssetDetail;
+use crate::service_candle::AssetPrice;
 use crate::service_cryptocurrency::CryptocurrencyDetail;
 use crate::service_security::SecurityDetail;
 use crate::util::cik::normalize_cik;
@@ -74,7 +75,7 @@ struct IndustryAllocationBody
 struct SectorSummary
 {
 	sector: String,
-	/// Sum of position allocations in this sector (overrides win over the asset's sector)
+	/// Share of the portfolio's value held in this sector (overrides win over the asset's sector)
 	actual_percent: Decimal,
 	/// Target from the portfolio's sector allocations; null if none is set
 	target_percent: Option<Decimal>,
@@ -94,7 +95,7 @@ struct IndustrySummary
 	industry: String,
 	/// The sector this industry belongs to
 	sector: String,
-	/// This industry's share of its sector's positions, 0 to 100
+	/// This industry's share of its sector's value, 0 to 100
 	actual_percent: Decimal,
 	/// Share of the sector to aim for. Optional; null if none is set
 	target_percent: Option<Decimal>,
@@ -125,6 +126,8 @@ struct PositionDetail
 	asset_id: i32,
 	balance: Decimal,
 	percent_allocation: Decimal,
+	/// This holding's share of the portfolio's value; null without a price
+	actual_percent: Option<Decimal>,
 	sector_override: Option<String>,
 	industry_override: Option<String>,
 	#[serde(serialize_with = "crate::util::time::ser_utc_option")]
@@ -382,6 +385,13 @@ async fn read(
 
 	let industry_sectors: HashMap<String, String> = table_industry::sectors(&state.db).await?;
 
+	// Stock prices come from the candles; without service-candle only the other price sources are left
+	let candle_prices: Vec<AssetPrice> = match &state.service_candle
+	{
+		Some(service_candle) => service_candle.prices(&asset_ids).await,
+		None => Vec::new(),
+	};
+
 	let mut positions: Vec<PositionDetail> = Vec::with_capacity(rows.len());
 
 	for row in rows
@@ -410,6 +420,7 @@ async fn read(
 				asset_id: row.asset_id,
 				balance: row.balance,
 				percent_allocation: row.percent_allocation,
+				actual_percent: None,
 				effective_sector: row.industry_override.as_ref().and_then(
 					|industry| industry_sectors.get(industry)
 				).or(
@@ -426,7 +437,11 @@ async fn read(
 				sector: asset.sector.clone(),
 				industry: asset.industry.clone(),
 				cik: asset.cik.clone(),
-				price: security.and_then(|security| security.price),
+				price: candle_prices.iter().find(|candle| candle.asset_id == row.asset_id).map(|candle| candle.price).or_else(
+					|| security.and_then(|security| security.price)
+				).or_else(
+					|| cryptocurrency.and_then(|cryptocurrency| cryptocurrency.price)
+				),
 				exchange: security.and_then(|security| security.exchange.clone()),
 				coingecko_id: asset.coingecko_id.clone(),
 				symbol: security.and_then(|security| security.ticker.clone()).or_else(
@@ -436,13 +451,26 @@ async fn read(
 		);
 	}
 
+	// Actual percents are by value (balance x price); positions without a price are left out of the total
+	let total_value: Decimal = positions.iter().filter_map(|p| p.price.map(|price| p.balance * price)).sum();
+
+	if !total_value.is_zero()
+	{
+		for position in &mut positions
+		{
+			position.actual_percent = position.price.map(
+				|price| position.balance * price * Decimal::ONE_HUNDRED / total_value
+			);
+		}
+	}
+
 	let mut sectors: BTreeMap<String, SectorSummary> = BTreeMap::new();
 
 	for position in &positions
 	{
 		sectors.entry(position.effective_sector.clone()).or_insert_with(
 			|| SectorSummary::empty(&position.effective_sector)
-		).actual_percent += position.percent_allocation;
+		).actual_percent += position.actual_percent.unwrap_or_default();
 	}
 
 	for target in targets
@@ -465,7 +493,7 @@ async fn read(
 
 		industries.entry(position.effective_industry.clone()).or_insert_with(
 			|| IndustrySummary::empty(&position.effective_industry, sector)
-		).actual_percent += position.percent_allocation;
+		).actual_percent += position.actual_percent.unwrap_or_default();
 	}
 
 	// From percent of the portfolio to percent of the industry's sector
@@ -477,6 +505,17 @@ async fn read(
 		{
 			industry.actual_percent = (industry.actual_percent * Decimal::ONE_HUNDRED / sector_percent).round_dp(2);
 		}
+	}
+
+	// Rounded only now, so the sums above don't carry rounding errors
+	for sector in sectors.values_mut()
+	{
+		sector.actual_percent = sector.actual_percent.round_dp(2);
+	}
+
+	for position in &mut positions
+	{
+		position.actual_percent = position.actual_percent.map(|percent| percent.round_dp(2));
 	}
 
 	for target in industry_targets
@@ -794,6 +833,8 @@ pub(crate) mod tests
 	use tower::ServiceExt;
 
 	use super::*;
+	use crate::route_watchlist::tests::fake_candles;
+	use crate::service_candle::ServiceCandle;
 	use crate::service_asset::ServiceAsset;
 	use crate::service_cryptocurrency::ServiceCryptocurrency;
 	use crate::service_security::ServiceSecurity;
@@ -988,7 +1029,7 @@ pub(crate) mod tests
 				},
 			]),
 			json!([{ "cik": "9999971", "ticker": "RTC", "exchange": "NYSE", "price": 12.5 }]),
-			json!([{ "coingecko_id": "route-test-coin", "symbol": "rtc" }]),
+			json!([{ "coingecko_id": "route-test-coin", "symbol": "rtc", "price": 750 }]),
 		).await;
 
 		let (status, body) = get_portfolio(state(&db, &url, &url, &url), user_id, portfolio_id).await;
@@ -1032,15 +1073,19 @@ pub(crate) mod tests
 		assert_eq!(cryptocurrency["effective_sector"], "DeFi");
 		assert_eq!(cryptocurrency["coingecko_id"], "route-test-coin");
 		assert_eq!(cryptocurrency["symbol"], "rtc");
-		assert!(cryptocurrency["price"].is_null());
+		assert_eq!(cryptocurrency["price"], 750.0);
+
+		// 10 x 12.5 = 125 of stock and 0.5 x 750 = 375 of coin, whatever the targets say (60 and 30)
+		assert_eq!(security["actual_percent"], 25.0);
+		assert_eq!(cryptocurrency["actual_percent"], 75.0);
 		assert!(cryptocurrency["cik"].is_null());
 
 		assert_eq!(body["total_percent_allocation"], 90.0);
 		assert_eq!(
 			body["sectors"],
 			json!([
-				{ "sector": "DeFi", "actual_percent": 30.0, "target_percent": null },
-				{ "sector": "Energy", "actual_percent": 60.0, "target_percent": null },
+				{ "sector": "DeFi", "actual_percent": 75.0, "target_percent": null },
+				{ "sector": "Energy", "actual_percent": 25.0, "target_percent": null },
 			]),
 		);
 
@@ -1142,7 +1187,7 @@ pub(crate) mod tests
 					"name": "Portfolio Route Test Corp",
 					"sector": "Technology",
 					"industry": "Semiconductors",
-					"cik": null,
+					"cik": "9999971",
 					"coingecko_id": null,
 				},
 				{
@@ -1152,11 +1197,11 @@ pub(crate) mod tests
 					"sector": "DeFi",
 					"industry": "Layer 1",
 					"cik": null,
-					"coingecko_id": null,
+					"coingecko_id": "route-test-coin",
 				},
 			]),
-			json!([]),
-			json!([]),
+			json!([{ "cik": "9999971", "ticker": "RTC", "exchange": "NYSE", "price": 10 }]),
+			json!([{ "coingecko_id": "route-test-coin", "symbol": "rtc", "price": 100 }]),
 		).await;
 
 		let app_state: AppState = state(&db, &url, &url, &url);
@@ -1185,6 +1230,41 @@ pub(crate) mod tests
 
 		// Overridden into Energy, so the stock no longer counts as Semiconductors
 		assert!(!body["industries"].as_array().unwrap().iter().any(|i| i["industry"] == "Semiconductors"), "{}", body);
+	}
+
+	#[tokio::test]
+	#[ignore]
+	async fn the_candle_price_is_the_holdings_price()
+	{
+		let db: MySqlPool = test_db().await;
+		let (user_id, portfolio_id, security_asset_id, _) = create_test_portfolio(&db).await;
+
+		let (url, _) = fake_lookup_services(
+			json!([{
+				"asset_id": security_asset_id,
+				"type": "security",
+				"name": "Portfolio Route Test Corp",
+				"sector": "Technology",
+				"industry": "Semiconductors",
+				"cik": "9999971",
+				"coingecko_id": null,
+			}]),
+			json!([{ "cik": "9999971", "ticker": "RTC", "exchange": "NYSE", "price": null }]),
+			json!([]),
+		).await;
+
+		let mut app_state: AppState = state(&db, &url, &url, &url);
+
+		app_state.service_candle = Some(
+			ServiceCandle::new(&fake_candles(security_asset_id).await, "unused").unwrap()
+		);
+
+		let (_, body) = get_portfolio(app_state, user_id, portfolio_id).await;
+
+		delete_test_portfolio(&db).await;
+
+		assert_eq!(body["positions"][0]["price"], 201.5, "{}", body);
+		assert_eq!(body["positions"][0]["actual_percent"], 100.0, "{}", body);
 	}
 
 	async fn put_position(app_state: AppState, user_id: u64, path: &str, body: &str) -> StatusCode
@@ -1219,11 +1299,11 @@ pub(crate) mod tests
 				"name": "Portfolio Route Test Corp",
 				"sector": "Technology",
 				"industry": "Semiconductors",
-				"cik": null,
+				"cik": "9999971",
 				"coingecko_id": null,
 			}]),
-			json!([]),
-			json!([]),
+			json!([{ "cik": "9999971", "ticker": "RTC", "exchange": "NYSE", "price": 10 }]),
+			json!([{ "coingecko_id": "route-test-coin", "symbol": "rtc", "price": 100 }]),
 		).await;
 
 		let app_state: AppState = state(&db, &url, &url, &url);

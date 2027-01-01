@@ -296,7 +296,7 @@ async fn remove_asset(
 * DB tests, set up the same way as the ones in route.rs
 */
 #[cfg(test)]
-mod tests
+pub(crate) mod tests
 {
 	use axum::body::Body;
 	use axum::http::{ Method, Request };
@@ -485,7 +485,7 @@ mod tests
 	/**
 	* A service-candle that prices one asset. Returns its URL.
 	*/
-	async fn fake_candles(asset_id: u64) -> String
+	pub(crate) async fn fake_candles(asset_id: u64) -> String
 	{
 		let app: Router = Router::new().route(
 			"/candles/changes",
