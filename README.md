@@ -82,7 +82,7 @@ Every other route needs both headers, which server sends:
 |---|---|---|---|
 | GET | `/portfolio` | | the user's portfolios |
 | POST | `/portfolio` | `{ name }` | 201, the portfolio (max 5 per user) |
-| GET | `/portfolio/:id` | | portfolio, positions, total allocation and sector totals (see How it shows a portfolio) |
+| GET | `/portfolio/:id` | | portfolio, positions, total allocation and sector totals (see How it shows a portfolio). Every `actual_percent` is by value (balance x price); holdings without a price are left out |
 | PUT | `/portfolio/:id` | `{ name }` | the portfolio |
 | DELETE | `/portfolio/:id` | | 204 |
 | POST | `/portfolio/:id/position` | `{ asset_id \| cik \| coingecko_id, percent_allocation, balance, sector_override? }` | 201 `{ id, asset_id }` (max 150) |
@@ -125,7 +125,7 @@ See `.env.example`.
 | `APP__SERVICE_SECURITY__KEY` | yes | service-security's `APP__SERVICE_KEY` |
 | `APP__SERVICE_CRYPTOCURRENCY__URL` | yes | service-cryptocurrency, e.g. `http://service-cryptocurrency.railway.internal:8080` |
 | `APP__SERVICE_CRYPTOCURRENCY__KEY` | yes | service-cryptocurrency's `APP__SERVICE_KEY` |
-| `APP__SERVICE_CANDLE__URL` | no | service-candle, for watchlist prices and gains |
+| `APP__SERVICE_CANDLE__URL` | no | service-candle, for stock prices (portfolios and watchlists) and watchlist gains |
 | `APP__SERVICE_CANDLE__KEY` | no | service-candle's `APP__SERVICE_KEY` |
 | `APP__SERVICE_KEY` | yes | Shared secret. server's `APP__SERVICE_PORTFOLIO__KEY` must be the same value |
 | `PORT` | no | Defaults to `8080` |

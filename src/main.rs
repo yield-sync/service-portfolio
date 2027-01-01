@@ -41,7 +41,7 @@ pub struct AppState
 	pub service_asset: ServiceAsset,
 	pub service_security: ServiceSecurity,
 	pub service_cryptocurrency: ServiceCryptocurrency,
-	/// None when not configured: watchlists then show no prices
+	/// None when not configured: watchlists and portfolios then show no stock prices
 	pub service_candle: Option<ServiceCandle>,
 }
 
@@ -106,7 +106,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>>
 		(Ok(url), Ok(key)) => Some(ServiceCandle::new(&url, key.trim())?),
 		_ =>
 		{
-			eprintln!("APP__SERVICE_CANDLE__URL / KEY not set: watchlists will show no prices");
+			eprintln!("APP__SERVICE_CANDLE__URL / KEY not set: watchlists and portfolios will show no stock prices");
 
 			None
 		}

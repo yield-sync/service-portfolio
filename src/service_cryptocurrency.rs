@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::StatusCode;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -16,6 +17,9 @@ pub struct CryptocurrencyDetail
 {
 	pub coingecko_id: String,
 	pub symbol: String,
+
+	/// USD; null when service-cryptocurrency has none
+	pub price: Option<Decimal>,
 }
 
 
