@@ -1214,7 +1214,13 @@ mod tests
 		let app_state: AppState = state(&db, &url, &url, &url);
 
 		// Each sector has its own 100%, and the same industry can be targeted in two sectors
-		for (sector, industry, percent) in [("DeFi", "DeFi - Layer 1", 50), ("DeFi", "DeFi - Layer 2", 50), ("Energy", "DeFi - Layer 1", 100)]
+		let targets: [(&str, &str, u32); 3] = [
+			("DeFi", "DeFi - Layer 1", 50),
+			("DeFi", "DeFi - Layer 2", 50),
+			("Energy", "DeFi - Layer 1", 100),
+		];
+
+		for (sector, industry, percent) in targets
 		{
 			let status = put_industry_target(app_state.clone(), user_id, portfolio_id, sector, industry, percent).await;
 

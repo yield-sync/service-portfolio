@@ -258,7 +258,11 @@ mod tests
 		upsert("Energy", "Semiconductors", 100).await.unwrap();
 
 		let update_over: Result<_, sqlx::Error> = sqlx::query(
-			"UPDATE portfolio_allocation_industry SET sector = 'Technology' WHERE portfolio_id = ? AND sector = 'Energy'"
+			r#"
+				UPDATE portfolio_allocation_industry
+				SET sector = 'Technology'
+				WHERE portfolio_id = ? AND sector = 'Energy'
+			"#
 		).bind(
 			portfolio_id
 		).execute(
