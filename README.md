@@ -86,13 +86,13 @@ Every other route needs both headers, which server sends:
 | PUT | `/portfolio/:id` | `{ name }` | the portfolio |
 | DELETE | `/portfolio/:id` | | 204 |
 | POST | `/portfolio/:id/position` | `{ asset_id \| cik \| coingecko_id, percent_allocation, balance, sector_override? }` | 201 `{ id, asset_id }` (max 150) |
-| PUT | `/portfolio/:id/position/:position_id` | any of `{ percent_allocation, balance, sector_override, industry_override }` | 200. `null` clears an override. An industry override also decides the sector, so setting one override clears the other |
+| PUT | `/portfolio/:id/position/:position_id` | any of `{ percent_allocation, balance, sector_override, industry_override }` | 200. `null` clears an override. The two overrides are independent |
 | DELETE | `/portfolio/:id/position/:position_id` | | 204 |
 | GET | `/portfolio/:id/sector-allocation` | | `[{ sector, percent_allocation }]` |
 | PUT | `/portfolio/:id/sector-allocation/:sector` | `{ percent_allocation }` | creates or updates the target; targets can't total more than 100 |
 | DELETE | `/portfolio/:id/sector-allocation/:sector` | | 204 |
-| PUT | `/portfolio/:id/industry-allocation/:industry` | `{ percent_allocation }` | optional target as a percent of the industry's sector; each sector's industry targets can't total more than 100 |
-| DELETE | `/portfolio/:id/industry-allocation/:industry` | | 204 |
+| PUT | `/portfolio/:id/industry-allocation/:sector/:industry` | `{ percent_allocation }` | optional target as a percent of that sector; each sector's industry targets can't total more than 100 |
+| DELETE | `/portfolio/:id/industry-allocation/:sector/:industry` | | 204 |
 
 Adding a position asks service-asset for the asset id (`GET /asset/:id`, `/asset/security/:cik` or
 `/asset/cryptocurrency/:coingecko_id`); if service-asset is down it answers 503. Another user's portfolio answers 404,
