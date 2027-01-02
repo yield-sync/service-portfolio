@@ -52,21 +52,6 @@ pub async fn prepare(db: &MySqlPool) -> Result<(), Box<dyn std::error::Error>>
 		return Err(format!("Missing tables {:?}. Start the services that own them first.", missing).into());
 	}
 
-	let (industry_sector_count,): (i64,) = sqlx::query_as(
-		r#"
-			SELECT COUNT(*)
-			FROM information_schema.columns
-			WHERE table_schema = DATABASE() AND table_name = 'industry' AND column_name = 'sector'
-		"#
-	).fetch_one(
-		db
-	).await?;
-
-	if industry_sector_count == 0
-	{
-		return Err("Missing column industry.sector. Deploy the newest service-asset first.".into());
-	}
-
 	sqlx::query(
 		r#"
 			CREATE TABLE IF NOT EXISTS service_portfolio_schema_migration (
@@ -82,6 +67,16 @@ pub async fn prepare(db: &MySqlPool) -> Result<(), Box<dyn std::error::Error>>
 		db
 	).await?;
 
+	let (industry_sector_count,): (i64,) = sqlx::query_as(
+		r#"
+			SELECT COUNT(*)
+			FROM information_schema.columns
+			WHERE table_schema = DATABASE() AND table_name = 'industry' AND column_name = 'sector'
+		"#
+	).fetch_one(
+		db
+	).await?;
+
 	for (name, statements) in migration::MIGRATIONS
 	{
 		if applied.iter().any(|(applied_name,)| applied_name == name)
@@ -91,8 +86,11 @@ pub async fn prepare(db: &MySqlPool) -> Result<(), Box<dyn std::error::Error>>
 
 		println!("Applying migration {}..", name);
 
+		// There is nothing to copy once industry.sector is gone
+		let skip: bool = *name == "0007_keep_industry_sectors" && industry_sector_count == 0;
+
 		// raw_sql: MySQL can't run CREATE TRIGGER as a prepared statement
-		for statement in statements.iter()
+		for statement in statements.iter().filter(|_| !skip)
 		{
 			sqlx::raw_sql(statement).execute(db).await.map_err(|e| format!("Migration {} failed: {}", name, e))?;
 		}
@@ -219,6 +217,57 @@ mod tests
 		).await.unwrap();
 
 		assert_eq!(count, 0);
+	}
+
+	#[tokio::test]
+	#[ignore]
+	async fn industry_targets_over_100_in_a_sector_are_rejected_by_the_database()
+	{
+		let db: MySqlPool = test_db().await;
+		let (portfolio_id, _, _) = create_test_portfolio(&db).await;
+
+		let upsert = |sector: &'static str, industry: &'static str, percent: u32|
+		{
+			sqlx::query(
+				r#"
+					INSERT INTO portfolio_allocation_industry (portfolio_id, sector, industry, percent_allocation)
+					VALUES (?, ?, ?, ?)
+					ON DUPLICATE KEY UPDATE percent_allocation = VALUES(percent_allocation)
+				"#
+			).bind(
+				portfolio_id
+			).bind(
+				sector
+			).bind(
+				industry
+			).bind(
+				percent
+			).execute(
+				&db
+			)
+		};
+
+		upsert("Technology", "Semiconductors", 60).await.unwrap();
+		upsert("Technology", "Other", 40).await.unwrap();
+
+		assert!(upsert("Technology", "Steel", 1).await.is_err(), "insert past 100% in the sector");
+		assert!(upsert("Technology", "Other", 41).await.is_err(), "upsert past 100% in the sector");
+
+		// Changing a row in a full sector, and another sector's own 100%, are fine
+		upsert("Technology", "Semiconductors", 50).await.unwrap();
+		upsert("Energy", "Semiconductors", 100).await.unwrap();
+
+		let update_over: Result<_, sqlx::Error> = sqlx::query(
+			"UPDATE portfolio_allocation_industry SET sector = 'Technology' WHERE portfolio_id = ? AND sector = 'Energy'"
+		).bind(
+			portfolio_id
+		).execute(
+			&db
+		).await;
+
+		assert!(update_over.is_err(), "moving a target into a sector without room");
+
+		delete_test_portfolio(&db).await;
 	}
 
 	#[tokio::test]
